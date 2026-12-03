@@ -596,7 +596,12 @@ Remove-Item -Recurse -Force out\*,notes\*.tmp -ErrorAction SilentlyContinue     
 `ensure_chat_for_card()` 按「号 × 卡」缓存 chatId（`webstate.json: site_chats`），卡不可用/余额不足/401 自动换号；
 会话与消息存浏览器 localStorage。**长期记忆**（`engine/memory.py`）：上游 `/api/chat` 只认 `content`，
 记忆走 `memlib.content_prefix()` 拼进当前消息（`content = 长期设定 + 前情摘要 + 执行要求 + 用户正文`），
-锚点 `pinned` + 摘要 `summary` 落 `out/memory/<cardId>.json`，前端记忆面板走 `/api/memory`。
+锚点 `pinned` + 摘要 `summary` 落 `out/memory/<cardId>/<sessionId>.json`，前端记忆面板走 `/api/memory`。
+
+**记忆开关**：右栏「长期记忆」开关（`lg.memory.on`，默认开），请求体带 `memory:true|false`。
+关闭时引擎不注入锚点/摘要、不自动抽取、不生成摘要，只保留当前上游会话内历史；
+开关状态随会话写入记忆文件 `enabled` 字段。回灌路径（`/site/history`）会剥掉引擎拼进
+user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 assistant 拒答空壳（notes/065）。
 
 ---
 
@@ -718,6 +723,7 @@ Remove-Item -Recurse -Force out\*,notes\*.tmp -ErrorAction SilentlyContinue     
 | 2026-11-19 | `fix/session-rebind-deadlock` | 换号链 session_bound_elsewhere 死锁：拿到 cid 后推进 active_chat/active_acct 基准，不再误报「会话都被占用」（notes/059） | 已上线（备份 backup-20261119224131） |
 | 2026-11-24 | `chore/desktop-workspace-import` | 桌面工作区整体迁入：`dzmm/` `recon/` `tools/` `sub3/` `sub_new/` `sub_new2/` + `PROGRESS-desktop.md`；记忆归入 `docs/memory/`；入口文档 `docs/HOWTO-dzmm工具链.md` | 已提交并推送 |
 | 2026-11-24 | `chore/secret-scan-gate` | 凭证扫描器 `scripts/scan_secrets.py`（HIGH=JWT/Bearer/云 key/Supabase cookie；MED=password/uuid 赋值与内联 `password:`）；写进提交前门禁；修正 `.gitignore` 对三个 sub.yaml 的说明（flow 单行内联凭证，行首匹配抓不到） | 已上线（fa4c145） |
+| 2026-12-03 | `fix/memory-toggle-continuity` | 长期记忆开关 + 引擎块回灌清洗 + auto 锚点指令闸 + 拒答/复读重试；修 `free` 变量覆盖付费分支、摘要窗口漏算当前轮（notes/065） | 已上线并真实多轮 PASS |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

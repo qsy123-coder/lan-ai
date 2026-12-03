@@ -1941,9 +1941,11 @@ def run_site_chat(payload, emit, stop_event=None):
                     [c for c in cands if c[1] != want_acct]
         else:
             used = accounts_used_by_card(card_id)
-            free = [c for c in cands if c[1] not in used]
-            if free:
-                cands = free + [c for c in cands if c[1] in used]
+            # 注意：变量名不能叫 free——会覆盖上面的零扣费布尔值，
+            # 导致付费模型走免费分支（不扣站内积分、还误报零扣费失效）。
+            unused = [c for c in cands if c[1] not in used]
+            if unused:
+                cands = unused + [c for c in cands if c[1] in used]
             want_chat = None
     if not cands:
         emit("end", {"reason": "no_credit", "message": "池子里没有可用额度"})

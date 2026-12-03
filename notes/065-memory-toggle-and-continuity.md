@@ -50,6 +50,21 @@
 - `run_site_chat()` 只判空正文（free 模型），不识别拒答/整段复读；
   `ensure_scene()` 取最后一条 assistant，会把拒答当成当前场景写进摘要。
 
+### 2.1 真实测试暴露的付费/免费串线（已修）
+
+第一次线上跑多轮时，付费模型 `x-apex-flux-0217-16k` 的请求打出了
+「零扣费失效：d140 credit 4.9 → 2.85」。定位到 `run_site_chat()` 里：
+
+```python
+used = accounts_used_by_card(card_id)
+free = [c for c in cands if c[1] not in used]   # ← 覆盖了上面的 free 布尔值
+```
+
+新会话（有 sessionId、尚未绑定账号）会走这个分支，`free` 从布尔变成非空 list，
+后续所有 `if free:` 都成立：付费请求被当成免费模型处理——不扣站内积分、
+写 `free_watch` 基线、误报零扣费失效、还走 `_strip_sug()` 把建议块剥掉。
+重命名为 `unused` 后恢复正确分支。
+
 ## 3. 改动
 
 `engine/memory.py`
@@ -78,6 +93,7 @@
     用 fresh chat + 摘要 + 最近原文重试（最多 2 次），不再把拒答发给用户；
   - 建议补全移到异常判断之后，避免拿拒答去调两次额外模型。
 - `POST /site/memory`：支持 `enabled` 持久化；`clear` 保留开关状态。
+- 修复 `run_site_chat()` 里 `free` 变量被「未占用账号列表」覆盖的 bug（§2.1）。
 
 `site/components/ChatClient.jsx`
 - 右栏「长期记忆」加开关（`lg.memory.on`，默认开）；关闭时提示

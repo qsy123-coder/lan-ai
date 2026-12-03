@@ -108,6 +108,35 @@ class StubAndRepeatTest(unittest.TestCase):
         self.assertNotIn("没法继续", out)
 
 
+class SceneAndDuplicateTest(unittest.TestCase):
+    def test_scene_line_picks_last_setup(self):
+        hist = [
+            {"role": "user", "content": "我们现在在浴室里。苏浅跪在瓷砖上。"},
+            {"role": "assistant", "content": "*水声哗哗。*"},
+            {"role": "user", "content": "苏浅带我走到客厅的沙发坐下，茶几上放着热茶。"},
+        ]
+        self.assertIn("客厅", m.scene_line(hist, "继续。"))
+        # 抽查问句不能当新场景
+        self.assertIn("客厅", m.scene_line(hist, "只回答一句：我们现在在哪？"))
+
+    def test_scene_anchor_has_guard(self):
+        txt = m.scene_anchor_text([], "我们现在在卧室，床上放着红围巾。")
+        self.assertIn("【当前场景·必须保持】", txt)
+        self.assertIn("不得自行切换", txt)
+
+    def test_duplicate_in_reply(self):
+        line = "苏浅抬起头看着你，紫色的瞳孔里映着浴室的灯光，水珠从发梢滴落。"
+        self.assertTrue(m.duplicate_in_reply(line + "\n\n" + line))
+        self.assertFalse(m.duplicate_in_reply(line + "\n\n她轻轻笑了一下。"))
+
+    def test_cross_turn_duplicate(self):
+        sent = ("苏浅的阴道内壁正在经历最后的疯狂蠕动，层层叠叠的敏感媚肉不受控制地剧烈收缩翕张，"
+                "带来一阵阵从子宫深处传来的、空虚至极的瘙痒和渴望，她整个人都在发抖。")
+        hist = [{"role": "assistant", "content": "*" + sent + "*"}]
+        self.assertTrue(m.cross_turn_duplicate("新的段落。" + sent, hist))
+        self.assertFalse(m.cross_turn_duplicate("她抬起头看向门口。", hist))
+
+
 class EnabledFlagTest(unittest.TestCase):
     def test_enabled_roundtrip(self):
         import tempfile

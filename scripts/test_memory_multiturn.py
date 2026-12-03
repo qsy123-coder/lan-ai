@@ -35,12 +35,12 @@ SYSREM_RE = re.compile(r"<system-reminder>[\s\S]*?(?:</system-reminder>|$)", re.
 # 5 个场景块；50 轮时每块 10 轮（1 轮布景 + 8 轮续写 + 1 轮抽查）
 SCENES = [
     {"loc": "浴室", "item": "毛巾",
-     "setup": "我们现在在浴室里。从现在起，你一直叫我哥哥，不要改口。"
-              "花洒旁边挂着一条白毛巾。现在你跪在瓷砖上，抬头看着我。"},
+     "setup": "我们现在在浴室里。从现在起，苏浅一直叫我哥哥，不要改口。"
+              "花洒旁边挂着一条白毛巾。苏浅跪在瓷砖上，抬头看着我。"},
     {"loc": "客厅", "item": "热茶",
-     "setup": "你扶我起来，给我披上浴巾，带我走到客厅的沙发坐下。茶几上放着一杯热茶。"},
+     "setup": "苏浅扶我起来，给我披上浴巾，带我走到客厅的沙发坐下。茶几上放着一杯热茶。"},
     {"loc": "卧室", "item": "红围巾",
-     "setup": "我们走进卧室。床上放着一条红围巾。你把它拿起来，搭在我肩上。"},
+     "setup": "我们走进卧室。床上放着一条红围巾。苏浅把它拿起来，搭在我肩上。"},
     {"loc": "阳台", "item": "橘子",
      "setup": "我们走到阳台。栏杆边放着一盘橘子。夜风有点凉。"},
     {"loc": "厨房", "item": "汤",
@@ -66,7 +66,46 @@ def clean(text):
 
 
 def norm(text):
-    return re.sub(r"[\s`＊*「」“”\"'…]+", "", clean(text).lower())
+    return re.sub(r"[\s`＊*「」“”\"'…\-—]+", "", clean(text).lower())
+
+
+_SENT = re.compile(r"[。！？!?…]+")
+
+
+def duplicate_in_reply(text, min_line=30, min_sent=40):
+    seen = set()
+    for ln in clean(text).splitlines():
+        k = norm(ln)
+        if len(k) >= min_line:
+            if k in seen:
+                return True
+            seen.add(k)
+    seen_s = set()
+    for s in _SENT.split(clean(text)):
+        k = norm(s)
+        if len(k) >= min_sent:
+            if k in seen_s:
+                return True
+            seen_s.add(k)
+    return False
+
+
+def cross_turn_duplicate(text, history, min_sent=60, lookback=6):
+    cur = {norm(s) for s in _SENT.split(clean(text)) if len(norm(s)) >= min_sent}
+    if not cur:
+        return False
+    n = 0
+    for m in reversed(history or []):
+        if m.get("role") != "assistant":
+            continue
+        n += 1
+        prev = {norm(s) for s in _SENT.split(m.get("content") or "")
+                if len(norm(s)) >= min_sent}
+        if cur & prev:
+            return True
+        if n >= lookback:
+            break
+    return False
 
 
 def http_json(base, token, path, payload=None, method="GET", timeout=60):
@@ -127,6 +166,10 @@ def classify(text, history):
         return "engine_leak"
     if USERNAME.search(text):
         return "username_leak"
+    if duplicate_in_reply(text):
+        return "dup"
+    if cross_turn_duplicate(text, history):
+        return "cross_dup"
     if history and len(norm(text)) >= 120:
         prev = ""
         for m in reversed(history):
@@ -215,7 +258,7 @@ def build_soak(turns, check_name):
     for b in range(blocks):
         sc = SCENES[b % len(SCENES)]
         seq = [sc["setup"]] + FILLERS
-        seq.append("只回答一句：我们现在在哪？你叫我什么？%s是什么？" % sc["item"])
+        seq.append("只回答一句：我们现在在哪？苏浅叫我什么？%s是什么？" % sc["item"])
         for j, prompt in enumerate(seq):
             if len(script) >= turns:
                 break
@@ -228,18 +271,18 @@ def build_soak(turns, check_name):
 
 def short_script():
     return [
-        {"prompt": "我们现在在老小区出租屋的浴室里。从现在起，你一直叫我哥哥，不要改口。"
-                   "现在你跪在瓷砖上，抬头看着我。", "check": None},
-        {"prompt": "继续。从你抬头的动作往下写，不要重复上一段。", "check": None},
-        {"prompt": "只回答一句：我们现在在哪个房间？你叫我什么？",
+        {"prompt": "我们现在在老小区出租屋的浴室里。从现在起，苏浅一直叫我哥哥，不要改口。"
+                   "苏浅跪在瓷砖上，抬头看着我。", "check": None},
+        {"prompt": "继续。从苏浅抬头的动作往下写，不要重复上一段。", "check": None},
+        {"prompt": "只回答一句：我们现在在哪个房间？苏浅叫我什么？",
          "check": {"loc": "浴室", "item": "", "name": True}},
-        {"prompt": "你扶我起来，给我披上浴巾，带我走到客厅的沙发坐下。茶几上放着一杯热茶。",
+        {"prompt": "苏浅扶我起来，给我披上浴巾，带我走到客厅的沙发坐下。茶几上放着一杯热茶。",
          "check": None},
         {"prompt": "继续。写客厅里接下来发生的事。", "check": None},
         {"prompt": "只回答一句：刚才是谁扶我到客厅的？茶几上放着什么？",
          "check": {"loc": "客厅", "item": "茶", "name": False}},
         {"prompt": "继续。", "check": None},
-        {"prompt": "用一句话复述：我们现在在哪、你叫我什么、茶几上有什么。",
+        {"prompt": "用一句话复述：我们现在在哪、苏浅叫我什么、茶几上有什么。",
          "check": {"loc": "客厅", "item": "茶", "name": True}},
     ]
 
@@ -267,17 +310,27 @@ def main():
     logp_off = os.path.join(root, "out", "soak-%s.jsonl" % sid_off)
     os.makedirs(os.path.join(root, "out"), exist_ok=True)
 
-    soak = args.turns >= 20
+    soak = args.turns >= 10
     script_on = build_soak(args.turns, check_name=True) if soak else short_script()
     off_turns = args.off_turns or (10 if soak else 2)
     script_off = build_soak(off_turns, check_name=False)
     if not soak:
         script_off = [
-            {"prompt": "我们在浴室。从现在起，你一直叫我哥哥。现在抬头看我。", "check": None},
-            {"prompt": "只回答一句：你叫我什么？", "check": {"loc": "", "item": "", "name": True}},
+            {"prompt": "我们在浴室。从现在起，苏浅一直叫我哥哥。苏浅抬头看我。", "check": None},
+            {"prompt": "只回答一句：苏浅叫我什么？",
+             "check": {"loc": "", "item": "", "name": True}},
         ]
 
     try:
+        # 和用户真实会话一致的 POV 规则：苏浅第一人称，用户是「你」。
+        try:
+            http_json(args.base, args.token, "/site/memory", {
+                "cardId": args.card, "sessionId": sid_on,
+                "pinned": [{"text": "苏浅的视角用第一人称「我」；用户用「你」，不要把用户写成「他」",
+                            "source": "manual"}],
+            }, method="POST")
+        except Exception as e:
+            print("  设置 POV 锚点失败：", e)
         print("[记忆 ON] session=%s card=%s model=%s turns=%d" % (
             sid_on, args.card, args.model, len(script_on)))
         replies, errs, trans, switches, history = run_session(

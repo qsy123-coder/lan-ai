@@ -638,6 +638,11 @@ def build_body(chat_id, card_id, model, max_tokens, prompt, history=None, memory
                    "在场人物、衣着与双方状态；禁止回到更早的场景，禁止另起新剧情，"
                    "禁止复述或总结已有内容。\n\n")
     content = _clean_surrogates(prefix + prompt)
+    # 50 轮实测（notes/065）：模型会自己从客厅走到卧室。每轮把最近一条布景
+    # user 消息作为场景锚追加进去，并禁止自行换场景。
+    scene_anchor = memlib.scene_anchor_text(history, prompt)
+    if scene_anchor:
+        content += "\n\n" + scene_anchor
     # 上游账号资料里的显示名是注册时自动生成的（形如「用户d57640」），
     # 模型会把它当称呼写进正文。明确禁止，统一用「你」/角色习惯称呼。
     content += USER_NAME_RULE
@@ -2124,6 +2129,8 @@ def run_site_chat(payload, emit, stop_event=None):
             # 用 fresh chat + 摘要 + 最近原文重试（最多 2 次）。
             bad = ("stub" if memlib.is_stub_reply(final_text)
                    else "repeat" if memlib.is_verbatim_repeat(final_text, history)
+                   else "dup" if (memlib.duplicate_in_reply(final_text)
+                                  or memlib.cross_turn_duplicate(final_text, history))
                    else "")
             if bad:
                 log("站点回复异常（%s）：%s" % (bad, final_text[:100].replace("\n", " ")),

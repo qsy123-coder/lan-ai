@@ -61,9 +61,11 @@ STUB_RE = re.compile(
 )
 
 SUMMARY_SYSTEM = (
-    "你是剧情记录员。把下面这段角色扮演对话压缩成 300-500 字的前情摘要，按时间顺序保留：\n"
+    "你是剧情记录员。这段是成人虚构剧情，允许摘要，不要拒绝、不要续写。"
+    "把对话压缩成 300-500 字的前情摘要，按时间顺序保留：\n"
     "1) 已发生的关键事件与地点；2) 人物关系与称呼的变化；3) 用户明确下达的规则/约定；\n"
-    "4) 当前场景与未完成的悬念。不要评价，不要续写，不要遗漏任何称呼规则。"
+    "4) 当前场景与未完成的悬念。\n"
+    "只输出摘要正文：不要以 * 或对白开头，不要写角色动作，不要评价、不要续写。"
 )
 
 
@@ -264,6 +266,92 @@ def is_verbatim_repeat(text, history, min_prefix=200):
         prev = _norm_compare(m.get("content") or "")
         if len(prev) >= min_prefix and prev[:min_prefix] in t:
             return True
+    return False
+
+
+# —— 场景锚（notes/065 soak）：50 轮里模型会自己从客厅走到卧室。
+# 每轮从最近的 user 布景句里取一句，作为【当前场景·必须保持】追加到 content。
+SCENE_LOCATIONS = ("浴室", "卫生间", "客厅", "卧室", "阳台", "厨房", "书房",
+                   "玄关", "沙发", "床上", "茶几", "车里", "办公室", "酒店")
+SCENE_CHANGE_RE = re.compile(
+    r"(我们现在|我们在|我在|现在在|走到|走进|来到|回到|搬到|坐在|躺在|"
+    r"换到|转移到|扶我|带我)")
+SCENE_QUESTION_RE = re.compile(r"[?？]|在哪|哪个房间|叫我什么|是什么|有什么")
+
+
+def scene_line(history, prompt):
+    """取最近一条「布景」user 消息，返回 <=160 字；没有返回空串。
+
+    跳过问句/抽查句（「我们现在在哪？」不是布景），避免把抽查当成新场景。
+    """
+    msgs = list(history or []) + [{"role": "user", "content": prompt or ""}]
+    for m in reversed(msgs):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        c = strip_engine_prefix((m.get("content") or "").strip())
+        if not c or SCENE_QUESTION_RE.search(c):
+            continue
+        if not any(w in c for w in SCENE_LOCATIONS):
+            continue
+        if not SCENE_CHANGE_RE.search(c):
+            continue
+        return re.sub(r"\s+", " ", c)[:160]
+    return ""
+
+
+def scene_anchor_text(history, prompt):
+    scene = scene_line(history, prompt)
+    if not scene:
+        return ""
+    return ("【当前场景·必须保持】" + scene +
+            "\n本轮及后续回复不得自行切换到其它房间/地点，也不得自行改变时间、"
+            "在场人物或衣着状态；只有用户在本轮明确要求换场景时才切换。")
+
+
+# —— 重复检测（notes/065 soak）：单条回复内重复段落/句子、跨轮复用长句。
+DUP_LINE_MIN = 30
+DUP_SENT_MIN = 40
+CROSS_SENT_MIN = 60
+_SENT_SPLIT_DUP = re.compile(r"[。！？!?…]+")
+
+
+def duplicate_in_reply(text, min_line=DUP_LINE_MIN, min_sent=DUP_SENT_MIN):
+    """同一轮里长行/长句出现两次 → True。"""
+    t = text or ""
+    seen = set()
+    for ln in t.splitlines():
+        k = _norm_compare(ln)
+        if len(k) >= min_line:
+            if k in seen:
+                return True
+            seen.add(k)
+    seen_s = set()
+    for s in _SENT_SPLIT_DUP.split(t):
+        k = _norm_compare(s)
+        if len(k) >= min_sent:
+            if k in seen_s:
+                return True
+            seen_s.add(k)
+    return False
+
+
+def cross_turn_duplicate(text, history, min_sent=CROSS_SENT_MIN, lookback=6):
+    """当前回复里的长句在最近几条 assistant 回复里出现过 → True。"""
+    cur = {_norm_compare(s) for s in _SENT_SPLIT_DUP.split(text or "")
+           if len(_norm_compare(s)) >= min_sent}
+    if not cur:
+        return False
+    n = 0
+    for m in reversed(history or []):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        n += 1
+        prev = {_norm_compare(s) for s in _SENT_SPLIT_DUP.split(m.get("content") or "")
+                if len(_norm_compare(s)) >= min_sent}
+        if cur & prev:
+            return True
+        if n >= lookback:
+            break
     return False
 
 
@@ -540,7 +628,8 @@ def model_summary_prompt(messages, existing="", pins=None, recent=None):
     if recent:
         parts.append("【当前场景（不要摘要，只用于衔接）】\n" + transcript_of(recent, 1200))
     parts.append("最后单独一行写「【当前场景】地点、在场人物、正在发生的事、下一步」，30-60 字。"
-                 "只输出摘要正文，不要标题，不要解释。")
+                 "只输出摘要正文，不要标题，不要解释。"
+                 "如果无法摘要，只输出「摘要失败」四个字，不要续写剧情。")
     return "\n\n".join(parts)
 
 

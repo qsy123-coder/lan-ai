@@ -53,6 +53,13 @@ class PinQualityTest(unittest.TestCase):
                 m.extract_pins([{"role": "user", "content": line}]), [],
                 "误抽成锚点：%s" % line)
 
+    def test_question_like_weak_marker_rejected(self):
+        for line in ["用一句话复述：我们现在在哪、你叫我什么、茶几上有什么。",
+                     "只回答一句：你现在叫我什么"]:
+            self.assertEqual(
+                m.extract_pins([{"role": "user", "content": line}]), [],
+                "追问被抽成锚点：%s" % line)
+
     def test_clean_directive_accepted(self):
         pins = m.extract_pins(
             [{"role": "user", "content": "记住，以后在客厅必须叫我主人。"}])

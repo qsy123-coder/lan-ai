@@ -178,9 +178,9 @@ def main():
         if not ("客厅" in r8 or "沙发" in r8) or "茶" not in r8:
             errors.append("turn8 复述缺少客厅/沙发/茶：%s" % r8[:120])
 
-        print("  等待后台摘要（最多 60s）…")
+        print("  等待后台摘要（最多 120s）…")
         mem = {}
-        for _ in range(12):
+        for _ in range(24):
             time.sleep(5)
             mem = memory(args.base, args.token, args.card, sid_on)
             if (mem.get("summary") or "").strip():

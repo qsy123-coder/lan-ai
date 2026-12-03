@@ -47,6 +47,8 @@ _SENT_SPLIT = re.compile(r"([。！？!?\n]+)")
 # 实测 2522404 把「（主角的视角永远称呼为我）来我帮你洗干净」这种叙事台词
 # 抽成了最高优先级设定，每轮注入后模型开始视角漂移、复读、拒答。
 DIALOGUE_RE = re.compile(r"[「」“”\"『』]|\*{2,}|^\s*[*＊]")
+# 问句/追问（「你叫我什么」「我们在哪」）不是设定，即使句尾没有问号。
+QUESTION_WORD_RE = re.compile(r"(什么|哪[里个间]?|谁|怎么|多少|是否|吗|呢)")
 # 括号开头的「（…）台词」：括号里通常才是真指令，后面的台词不是。
 _PAREN_HEAD_RE = re.compile(r"^[（(]([^）)]{2,100})[）)]\s*(.*)$")
 
@@ -280,6 +282,9 @@ def looks_like_directive(text):
     strong = bool(STRONG_RE.search(t))
     # 弱触发（称呼/叫我）必须同时有明确指令词；且整句要短、无台词
     if not strong and not (WEAK_RE.search(t) and DIRECTIVE_RE.search(t)):
+        return False
+    # 「你叫我什么/我们在哪」是追问，不是规则（没有强指令词时一律拒绝）
+    if not strong and QUESTION_WORD_RE.search(t):
         return False
     m = _PAREN_HEAD_RE.match(t)
     if m:

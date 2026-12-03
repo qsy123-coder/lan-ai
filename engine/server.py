@@ -2205,10 +2205,14 @@ def run_site_chat(payload, emit, stop_event=None):
             # 用户已经拿到正文；摘要丢到后台，失败也不影响这次回复
             try:
                 if use_memory:
-                    _msgs = memlib.sanitize_history(history)
+                    # 客户端传来的 history 不含本轮 assistant 回复；摘要窗口
+                    # 必须把刚生成的这段也算进去，否则要等到第 9 轮才凑够 16 条。
+                    _sum_hist = list(history or []) + [
+                        {"role": "assistant", "content": _strip_sug(final_text)}]
+                    _msgs = memlib.sanitize_history(_sum_hist)
                     _up = memlib.summary_up(_msgs, mem)
                     if memlib.should_summarize(len(_msgs), mem, up=_up):
-                        start_summary(pool, name, card_id, mem, history,
+                        start_summary(pool, name, card_id, mem, _sum_hist,
                                       stop_event=stop_event, free=free)
             except Exception as e:
                 log("记忆更新失败：%s" % str(e)[:160], "warn")

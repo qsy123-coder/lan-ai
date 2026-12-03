@@ -41,10 +41,10 @@ class SummaryAccountTest(unittest.TestCase):
         st["accounts"]["a2"]["disabled"] = True
         pool = {n: {"cookie": n} for n in st["accounts"]}
         got = s.summary_accounts(pool, st, "a1", limit=3)
-        self.assertEqual(got[0], "a1")           # 原号优先
+        self.assertEqual(got[0], "a4")           # 先挑别的号（避免堵主生成）
+        self.assertEqual(got[-1], "a1")          # 原号放最后
         self.assertNotIn("a2", got)              # disabled 排除
         self.assertNotIn("a3", got)              # 余额不足排除
-        self.assertEqual(got[1], "a4")           # 其余按余额降序
 
     def test_fallback_to_funded_account(self):
         st = self._state({"broke": 0.5, "rich": 20})
@@ -77,7 +77,8 @@ class SummaryAccountTest(unittest.TestCase):
         mem = s.memlib.default_memory(426322)
         mem["sessionId"] = "sid-ref"
         out = s.maybe_summarize(pool, "a1", st, 426322, mem, _msgs())
-        self.assertEqual(self.calls, ["a1"])     # 拒答是内容问题，不换号
+        # 先试别的号 a2；拒答是内容问题，不再换回原号 a1
+        self.assertEqual(self.calls, ["a2"])
         self.assertNotIn("无法完成", out["summary"])
         self.assertIn("他：", out["summary"])    # 规则兜底
 

@@ -85,7 +85,7 @@ def memory_path(memory_dir, card_id, session_id=None):
 def default_memory(card_id):
     return {"version": VERSION, "cardId": int(card_id), "pinned": [],
             "summary": "", "summarizedUpTo": 0, "summaryHash": "",
-            "updatedAt": 0, "suppressed": [], "enabled": True}
+            "summaryNextTry": 0, "updatedAt": 0, "suppressed": [], "enabled": True}
 
 
 def load_memory(out_dir, card_id, session_id=None):
@@ -102,6 +102,7 @@ def load_memory(out_dir, card_id, session_id=None):
             "summary": str(data.get("summary") or "")[:SUMMARY_MAX],
             "summarizedUpTo": _as_int(data.get("summarizedUpTo")),
             "summaryHash": str(data.get("summaryHash") or ""),
+            "summaryNextTry": _as_int(data.get("summaryNextTry")),
             "updatedAt": _as_int(data.get("updatedAt")),
             "suppressed": [s for s in (data.get("suppressed") or [])
                            if isinstance(s, str) and s][:200],

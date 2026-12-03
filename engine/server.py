@@ -178,6 +178,11 @@ FORUM_DATA = os.path.join(OUT_DIR, "forum.json")
 STATE_LOCK = threading.Lock()
 RUN_LOCK = threading.Lock()
 STOP = threading.Event()
+# 摘要后台线程：同一会话同时只允许一个，失败后冷却，避免每轮都拿拒答/续写
+# 去调模型，把主生成的上游账号堵死（notes/065 soak 实测）。
+SUMMARY_INFLIGHT = set()
+SUMMARY_INFLIGHT_LOCK = threading.Lock()
+SUMMARY_RETRY_SEC = int(os.environ.get("SUMMARY_RETRY_SEC", "600"))
 # 正在跑的站点生成数：部署重启前必须等它归零，否则 SSE 会被拦腰切断。
 ACTIVE_SITE = 0
 ACTIVE_LOCK = threading.Lock()
@@ -1658,7 +1663,17 @@ def fresh_chat_for_card(cookie, card_id, session_id=None, active_chat=None):
 
 
 def start_summary(pool, name, card_id, mem, history, stop_event=None, free=False):
-    """把摘要放到后台线程：不占 SSE 连接、不阻塞下一条消息。"""
+    """把摘要放到后台线程：不占 SSE 连接、不阻塞下一条消息。
+
+    同一会话同时只允许一个摘要线程：50 轮 soak 里 summary 一直失败时，
+    每轮都会起一个新线程，几个 Pulse 调用同时压同一个号，主生成被堵住。
+    """
+    key = (int(card_id), str((mem or {}).get("sessionId") or ""))
+    with SUMMARY_INFLIGHT_LOCK:
+        if key in SUMMARY_INFLIGHT:
+            return
+        SUMMARY_INFLIGHT.add(key)
+
     def run():
         try:
             st2 = load_state()
@@ -1666,16 +1681,20 @@ def start_summary(pool, name, card_id, mem, history, stop_event=None, free=False
                             stop_event=stop_event, free=free)
         except Exception as e:
             log("后台摘要失败：%s" % str(e)[:160], "warn")
+        finally:
+            with SUMMARY_INFLIGHT_LOCK:
+                SUMMARY_INFLIGHT.discard(key)
 
     t = threading.Thread(target=run, name="memory-summary", daemon=True)
     t.start()
 
 
 def summary_accounts(pool, st, primary, limit=3, free=False):
-    """摘要候选账号：原号优先，再按余额挑其它可用号。
+    """摘要候选账号：**先挑其它可用号**，原号放最后。
 
     摘要失败最常见的原因是「原号刚被榨到 < 3.2」（upgrade_needed）或 cookie 失效
-    （auth_error）。摘要与主对话解耦，可以换任意有额度的号来做。
+    （auth_error）；但更常见的问题是摘要线程和主生成抢同一个号的上游并发，
+    把主生成堵住。所以优先用别的号，只有在没有别的号时才用原号。
     free=True（零扣费模式）时不再看余额：摘要模型本身不扣积分，零余额号也能干活。
     """
     def usable(n):
@@ -1687,19 +1706,23 @@ def summary_accounts(pool, st, primary, limit=3, free=False):
         return (not a.get("exhausted")) and (a.get("credit") or 0) >= MIN_PREPAY
 
     out = []
-    if primary in pool and usable(primary):
-        out.append(primary)
     rest = sorted(((account_state(st, n).get("credit") or 0), n)
                   for n in pool if n != primary and usable(n))
     for _c, n in reversed(rest):
         if len(out) >= limit:
             break
         out.append(n)
+    if primary in pool and usable(primary) and len(out) < limit:
+        out.append(primary)
     return out
 
 
 def maybe_summarize(pool, name, st, card_id, mem, history, stop_event=None, free=False):
     """压缩旧消息；失败降级为规则摘要，绝不阻塞主流程。"""
+    # 上一次模型摘要失败后的冷却期内不再打模型：soak 里 Pulse 连续拒答/续写时，
+    # 每轮重试会把主生成拖死（notes/065）。
+    if time.time() < float(mem.get("summaryNextTry") or 0):
+        return mem
     msgs = memlib.sanitize_history(history)
     up = memlib.summary_up(msgs, mem)
     if not memlib.should_summarize(len(msgs), mem, up=up):
@@ -1807,6 +1830,10 @@ def maybe_summarize(pool, name, st, card_id, mem, history, stop_event=None, free
             latest["summarizedUpTo"] = max(int(latest.get("summarizedUpTo") or 0), end)
             latest["summaryHash"] = (memlib.msg_id(msgs[end - 1])
                                      if 0 < end <= len(msgs) else "")
+            latest["summaryNextTry"] = 0
+        else:
+            # 失败冷却：规则摘要已经落盘，10 分钟内不再拿同一段去打模型
+            latest["summaryNextTry"] = int(time.time()) + SUMMARY_RETRY_SEC
         memlib.save_memory(MEMORY_DIR, latest)
         mem.update(latest)
     return mem

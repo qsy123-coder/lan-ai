@@ -251,7 +251,7 @@ def _norm_compare(text):
     return re.sub(r"[\s`＊*「」“”\"'…]+", "", (text or "").lower())
 
 
-def is_verbatim_repeat(text, history, min_prefix=200):
+def is_verbatim_repeat(text, history, min_prefix=120):
     """本轮回复是否把上一条 assistant 整段复读了一遍。
 
     实测 2522404 的 [10] 把 [6] 的 863 字原文原样重发了一遍再加新内容，
@@ -312,7 +312,7 @@ def scene_anchor_text(history, prompt):
 # —— 重复检测（notes/065 soak）：单条回复内重复段落/句子、跨轮复用长句。
 DUP_LINE_MIN = 30
 DUP_SENT_MIN = 40
-CROSS_SENT_MIN = 60
+CROSS_SENT_MIN = 35
 _SENT_SPLIT_DUP = re.compile(r"[。！？!?…]+")
 
 

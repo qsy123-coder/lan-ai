@@ -62,6 +62,8 @@ const CKEY = (id) => `lg.custom.sug.v1.${id}`;
 const CUSTOM_MAX = 12;
 // 自建建议卡片开关（右栏），控制是否用用户自己的 API key 额外生成 3 条
 const OKEY = "lg.own.sug.v1";
+// 长期记忆总开关：关掉后不注入锚点/摘要、不自动抽取、不生成摘要
+const MEMON = "lg.memory.on";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const newSid = () =>
   (globalThis.crypto && globalThis.crypto.randomUUID && globalThis.crypto.randomUUID()) ||
@@ -266,6 +268,8 @@ export default function ChatClient({ card, initialSession }) {
   const [showCustomAdd, setShowCustomAdd] = useState(false);
   // 自建建议卡片开关：是否用用户自己的 API key 额外生成 3 条（默认开）
   const [ownSug, setOwnSug] = useState(true);
+  // 长期记忆总开关（默认开）：关掉即不注入、不抽取、不摘要
+  const [memoryOn, setMemoryOn] = useState(true);
 
   const box = useRef(null);
   const taRef = useRef(null);
@@ -337,6 +341,18 @@ export default function ChatClient({ card, initialSession }) {
     } catch {}
   }, [ownSug]);
 
+  // 长期记忆开关：本机持久化；切回开时重新拉一次记忆面板
+  useEffect(() => {
+    const v = readJSON(MEMON, true);
+    setMemoryOn(v !== false);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MEMON, JSON.stringify(!!memoryOn));
+    } catch {}
+  }, [memoryOn]);
+
   // 模型选择持久化
   useEffect(() => {
     let saved = readJSON(MKEY, MODELS[0].id);
@@ -375,6 +391,11 @@ export default function ChatClient({ card, initialSession }) {
     setMemInput("");
     loadMemory();
   }, [card.id, sessionId, loadMemory]);
+
+  // 开关切回「开」时刷新一次记忆面板（关闭时仍可查看已有记忆）
+  useEffect(() => {
+    if (memoryOn) loadMemory();
+  }, [memoryOn, loadMemory]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -874,6 +895,8 @@ export default function ChatClient({ card, initialSession }) {
             rewind: rewind || undefined,
             // 自建建议开关：关掉时引擎不调用户自己的 API（省 key 额度）
             ownSug: !!ownSug,
+            // 长期记忆总开关：关掉时引擎不注入锚点/摘要，也不自动抽取/摘要
+            memory: !!memoryOn,
           }),
           signal: ctl.signal,
         });
@@ -898,6 +921,20 @@ export default function ChatClient({ card, initialSession }) {
             finished = true;
             stopReveal();
             const final = d.text || accRef.current || "";
+            // 拒答/空壳不落盘：引擎已做重试，这里兜底防止把「这部分我没法…」
+            // 存进本机历史，下一轮又回灌给模型（notes/065）。
+            const stub =
+              !final.trim() ||
+              (final.trim().length < 80 &&
+                /这部分我没法|无法继续|不能继续|换个话题|无法提供|不能提供/.test(final));
+            if (stub) {
+              setMsgs(nextMsgs);
+              setStreaming("");
+              save(nextMsgs, final.slice(0, 42));
+              setNote("上游这一轮没有给出正文，已丢弃；再点一次或换个模型即可");
+              loadPool();
+              return;
+            }
             const list = [
               ...nextMsgs,
               { id: uid(), role: "assistant", content: final, ts: Date.now() },
@@ -948,7 +985,7 @@ export default function ChatClient({ card, initialSession }) {
         taRef.current?.focus();
       }
     },
-    [input, busy, msgs, card.id, model, maxTokens, rounds, ownSug, save, loadMemory, kickReveal, stopReveal]
+    [input, busy, msgs, card.id, model, maxTokens, rounds, ownSug, memoryOn, save, loadMemory, kickReveal, stopReveal]
   );
 
   // 把本机这条会话的完整消息上传到引擎（手机 → 云端），其它设备即可拉到。
@@ -1529,9 +1566,30 @@ export default function ChatClient({ card, initialSession }) {
                 </div>
 
                 <div className="divider" />
-                <label className="fld">长期记忆</label>
+                <div className="own-sug-row">
+                  <div className="own-sug-txt">
+                    <b>长期记忆</b>
+                    <span className="tip">
+                      {memoryOn
+                        ? "锚点与摘要会注入每一轮"
+                        : "已关闭：不注入、不自动抽取、不生成摘要"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={memoryOn}
+                    aria-label="长期记忆开关"
+                    className={`switch press ${memoryOn ? "on" : ""}`}
+                    onClick={() => setMemoryOn((v) => !v)}
+                    disabled={busy || memBusy}
+                  >
+                    <span className="knob" />
+                  </button>
+                </div>
                 <div className="hint">
                   {memCount} 条锚点 · 摘要 {memChars} 字 · 窗口 {Math.round(modelCtx / 1000)}K
+                  {memoryOn ? "" : " · 当前不注入"}
                 </div>
                 <div className="mem-list">
                   {(mem?.pinned || []).map((p) => (

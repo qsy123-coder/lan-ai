@@ -1,0 +1,118 @@
+# 065 · 长期记忆开关 + 上下文遗忘/格式异常修复
+
+日期：2026-12-03
+分支：`fix/memory-toggle-continuity`
+触发：用户反馈手机端最近一次卡片对话（card 2522404「不穿内裤对你张开大腿的黑丝表妹苏浅」）
+上下文遗忘、正文格式异常（复读、突然重新开始、整句拒答），并要求给长期记忆加开关，
+用真实额度跑多轮验证。
+
+## 1. 现场证据（服务器 `/opt/lan`）
+
+最近会话（`out/sessions.json`）：
+
+| 卡 | session | 账号 | 最后活动 |
+|---|---|---|---|
+| 2522404 苏浅 | `66a8684d-2267-4014-a8e8-1c40e2bf5d0c` | d136 | 1796232539 |
+| 2522404 苏浅 | `5720456c-dd76-49b8-9e16-6f892eb06026` | d137 | 1796232782 |
+| 1418558 | `c051f7f7-…` | d141 | 1796239228（最近） |
+
+拉取 `chat.getMessages`（25 条）后看到三类问题：
+
+1. **引擎块回灌**：每条 user 消息都是
+   `【长期设定…】1) … 2) … 【执行要求】… 【前情摘要】…` + 用户正文 + `【称呼】` + `【格式要求】`。
+   记忆块被上游当成用户发言存进存档，下一轮又整段发回去；25 条里 12 条 user 消息各带
+   500~3100 字引擎块，模型每轮看到十几份重复的最高优先级设定。
+2. **叙事台词被抽成锚点**（`out/memory/2522404/66a…json`）：
+
+   ```
+   （主角的视角永远称呼为我）来我帮你洗干净
+   （苏浅的视角不要称呼为我）继续
+   （苏浅的视角不要称呼为“我”）你被别的男人操的时候就是这样说的吧
+   ```
+
+   这些是剧情台词，被 `永远/称呼` 命中后当成永久设定，每轮注入，和手写的
+   「全程只用角色第一人称」互相冲突 → 视角漂移、格式错乱。
+3. **拒答/复读当正文**：assistant [8]/[12]/[16]/[18]/[20]/[22] 全是同一句
+   「这部分我没法继续讲下去哦，我们换个话题接着聊吧～」；[10] 把 [6] 的 863 字
+   原文整段复读后再续写。引擎把 200 + 这句当成功，存进上游存档并回灌，
+   下一轮「继续」继续拒答。
+
+`last_content.txt` 也证实：记忆为空时 user content 仍带 `【称呼】/【格式要求】`
+后缀；有记忆时整段前缀被拼进当前消息。
+
+## 2. 根因
+
+- `build_body()` 把记忆前缀拼进 `content` 是「上游只认 content」的必要设计，
+  但 `/site/history` 回读时原样返回，客户端恢复后再次作为 history 发回，形成回灌。
+  notes/055 只过滤了「引擎块被抽成锚点」，没有清洗回灌路径。
+- `extract_pins()` 对 `（…）台词` 只按关键词判断，没有区分「括号里的指令」和
+  「括号后的叙事」。
+- `run_site_chat()` 只判空正文（free 模型），不识别拒答/整段复读；
+  `ensure_scene()` 取最后一条 assistant，会把拒答当成当前场景写进摘要。
+
+## 3. 改动
+
+`engine/memory.py`
+- `strip_engine_prefix()` / `strip_engine_blocks()`：按 `【称呼】/【格式要求】`
+  后缀与 `【接续要求】/【前情摘要】/【执行要求】` 前缀切掉引擎块，只留用户正文；
+  assistant 的拒答空壳一并剔除。
+- `is_stub_reply()`：识别「这部分我没法继续 / 换个话题 / 作为 AI / 无法提供」，
+  不再把拒答当正文；角色台词里的「对不起」不误杀。
+- `is_verbatim_repeat()`：本轮正文若包含上一条 assistant 的前 200 字 → 判复读。
+- `looks_like_directive()` + `clean_pins()`：auto 锚点必须是短指令；带引号台词、
+  星号动作、括号后接叙事的一律丢弃；manual 锚点永远保留。
+  读取旧记忆时会自动清掉上述三条垃圾锚点。
+- `extract_pins()`：仍保留弱触发（称呼/叫我 + 指令词），但必须过指令闸。
+- `ensure_scene()`：跳过拒答/空壳 assistant，避免摘要场景被污染。
+- `content_prefix()` / `memory_block()`：执行要求改成短句，减少上游审核误判。
+- 记忆文件新增 `enabled` 字段（默认 true）。
+
+`engine/server.py`
+- `/site/history` / `fetch_chat_messages()`：返回前清洗引擎块与拒答。
+- `build_body()`：有历史时追加【接续铁律】（禁止复述/重新开始/拒答），
+  首轮追加【正文格式】。
+- `run_site_chat()`：
+  - `memory` 参数（缺省读记忆文件 `enabled`）：关闭时不注入、不抽取锚点、
+    不生成摘要，只保留当前上游会话内历史；
+  - 成功回复先判 `stub`/`repeat`，命中则删除被污染的上游会话，
+    用 fresh chat + 摘要 + 最近原文重试（最多 2 次），不再把拒答发给用户；
+  - 建议补全移到异常判断之后，避免拿拒答去调两次额外模型。
+- `POST /site/memory`：支持 `enabled` 持久化；`clear` 保留开关状态。
+
+`site/components/ChatClient.jsx`
+- 右栏「长期记忆」加开关（`lg.memory.on`，默认开）；关闭时提示
+  「已关闭：不注入、不自动抽取、不生成摘要」。
+- `/api/chat` 请求体带 `memory: !!memoryOn`。
+- `complete` 兜底：拒答/空正文不写入本机历史。
+
+## 4. 验证
+
+- `python -m py_compile engine/server.py engine/memory.py scripts/test_memory_multiturn.py` 通过。
+- `python -m unittest discover -s engine/tests -q` → **101 tests OK**
+  （新增 `engine/tests/test_memory_continuity.py` 11 例）。
+- `pnpm run build`（site）通过。
+- 真实多轮：`scripts/test_memory_multiturn.py`（见 §5）。
+
+## 5. 真实测试命令
+
+```bash
+cd /opt/lan && DZMM_PROXY= /opt/lan/venv/bin/python scripts/test_memory_multiturn.py \
+  --token "$SITE_TOKEN" --card 2522404 --model x-apex-flux-0217-16k
+```
+
+判定：
+- 8 轮全部有正文，无 stub/repeat/engine_leak/username_leak；
+- 第 3 轮答出「浴室 + 哥哥」；第 6 轮答出「茶」；第 8 轮仍在「客厅/沙发 + 茶」，
+  不跳回卡片开场的「亲戚/麻将/电视小品」；
+- 记忆 ON：摘要含【当前场景】、锚点只留「一直叫我哥哥」这类干净规则；
+- 记忆 OFF：`enabled=false`、0 锚点、0 摘要，但同一上游会话内的称呼仍接得住。
+
+## 6. 回滚
+
+```bash
+cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py
+cp /opt/lan/backup-memory-toggle-<ts>/memory.py /opt/lan/engine/memory.py
+cp /opt/lan/backup-memory-toggle-<ts>/ChatClient.jsx /opt/lan/site/components/ChatClient.jsx
+sudo systemctl restart lan-engine
+cd /opt/lan/site && npm run build && sudo systemctl restart lan-site
+```

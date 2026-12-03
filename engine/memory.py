@@ -22,7 +22,7 @@ import time
 VERSION = 1
 MAX_PINS = 20
 MAX_PIN_CHARS = 1500
-PIN_ITEM_MAX = 200
+PIN_ITEM_MAX = 120
 SUMMARY_MAX = 600
 HEAD_MSGS = 6
 HEAD_CHARS = 14000
@@ -42,6 +42,21 @@ DIRECTIVE_RE = re.compile(
 QUESTION_END_RE = re.compile(r"[?？]\s*$")
 # 保留分隔符：切句后仍能判断这一句是不是问句（「我们约定了什么？」不能被当成设定）
 _SENT_SPLIT = re.compile(r"([。！？!?\n]+)")
+
+# —— 锚点质量闸（notes/065）：auto 锚点只收「明确在立规矩」的短句。
+# 实测 2522404 把「（主角的视角永远称呼为我）来我帮你洗干净」这种叙事台词
+# 抽成了最高优先级设定，每轮注入后模型开始视角漂移、复读、拒答。
+DIALOGUE_RE = re.compile(r"[「」“”\"『』]|\*{2,}|^\s*[*＊]")
+# 括号开头的「（…）台词」：括号里通常才是真指令，后面的台词不是。
+_PAREN_HEAD_RE = re.compile(r"^[（(]([^）)]{2,100})[）)]\s*(.*)$")
+
+# 拒答/元回复：上游会返回 200 + 一句「这部分我没法继续讲下去哦」，不能当正文存。
+STUB_RE = re.compile(
+    r"(这部分我没法|我没法继续|无法继续|不能继续|没法继续讲|换个话题|聊点别的|"
+    r"无法完成|无法提供|不能提供|我无法(?:完成|提供|继续)|"
+    r"作为\s*(AI|人工智能|助手)|i\s*(can't|cannot|won't)\b|as\s+an\s+ai)",
+    re.IGNORECASE,
+)
 
 SUMMARY_SYSTEM = (
     "你是剧情记录员。把下面这段角色扮演对话压缩成 300-500 字的前情摘要，按时间顺序保留：\n"
@@ -66,7 +81,7 @@ def memory_path(memory_dir, card_id, session_id=None):
 def default_memory(card_id):
     return {"version": VERSION, "cardId": int(card_id), "pinned": [],
             "summary": "", "summarizedUpTo": 0, "summaryHash": "",
-            "updatedAt": 0, "suppressed": []}
+            "updatedAt": 0, "suppressed": [], "enabled": True}
 
 
 def load_memory(out_dir, card_id, session_id=None):
@@ -86,6 +101,8 @@ def load_memory(out_dir, card_id, session_id=None):
             "updatedAt": _as_int(data.get("updatedAt")),
             "suppressed": [s for s in (data.get("suppressed") or [])
                            if isinstance(s, str) and s][:200],
+            # 记忆开关：客户端可覆盖（payload.memory），这里只是持久化偏好
+            "enabled": data.get("enabled") is not False,
         })
         if session_id:
             mem["sessionId"] = str(session_id)
@@ -131,6 +148,13 @@ ENGINE_MARKERS = (
     "【长期设定·最高优先级", "【执行要求】", "【称呼】对方在账号资料里",
     "【格式要求】正文结束后", "【前情摘要】", "【刚才的对话", "【接续要求】",
 )
+# 拼接顺序（build_body）：记忆前缀 → 用户正文 → 【称呼】→【格式要求】。
+# 回灌历史时按这两个边界把引擎块整段切掉，只留用户真正输入。
+ENGINE_PREFIX_HEADS = (
+    "【长期设定", "【前情摘要】", "【刚才的对话", "【接续要求】", "【执行要求】",
+)
+ENGINE_SUFFIX_HEADS = ("【称呼】对方在账号资料里", "【格式要求】正文结束后",
+                       "【格式要求】")
 
 
 def looks_like_engine_block(text):
@@ -138,15 +162,149 @@ def looks_like_engine_block(text):
     return bool(t) and any(m in t[:400] for m in ENGINE_MARKERS)
 
 
+def strip_engine_prefix(text):
+    """把引擎拼进 user content 的记忆前缀/格式后缀切掉，只留用户正文。
+
+    回灌路径（/site/history、手机本地从上游恢复的历史）里，user 消息是
+    「记忆前缀 + 正文 + 称呼规则 + 格式要求」。不切掉的话，下一轮又把这些块
+    当历史发回去，模型会看到十几份重复的最高优先级设定，表现为复读、视角漂移、
+    格式错乱（notes/065）。
+    """
+    t = text or ""
+    # 1) 后缀（称呼/格式要求）从最早出现的位置切掉。后缀本身以 "\n\n" 开头，
+    #    必须把这两个换行也去掉，否则会被当成「前缀与正文的分隔空行」。
+    for head in ENGINE_SUFFIX_HEADS:
+        i = t.find(head)
+        if i >= 0:
+            t = t[:i].rstrip()
+            break
+    # 2) 前缀：只在消息确实以引擎块开头时处理
+    s = t.lstrip()
+    if not any(s.startswith(h) for h in ENGINE_PREFIX_HEADS):
+        return t.strip()
+    # 2a) 有【接续要求】：正文紧跟在它后面（block + "\n\n" + prompt）
+    i = t.find("【接续要求】")
+    if i >= 0:
+        j = t.find("\n\n", i)
+        if j >= 0:
+            return t[j + 2:].strip()
+    # 2b) 有【前情摘要】：摘要块之后是正文。摘要内部可能有【当前场景】，
+    #     所以取最后一个空行之后；正文本身很少含空行。
+    i = t.find("【前情摘要】")
+    if i >= 0:
+        j = t.rfind("\n\n")
+        if j > i:
+            return t[j + 2:].strip()
+        return ""
+    # 2c) 只有锚点：【执行要求】段落之后就是正文
+    i = t.find("【执行要求】")
+    if i >= 0:
+        j = t.find("\n\n", i)
+        if j >= 0:
+            return t[j + 2:].strip()
+    # 2d) 兜底：去掉开头连续的【…】块行
+    lines = [ln for ln in t.splitlines() if not ln.strip().startswith("【")]
+    return "\n".join(lines).strip()
+
+
+def strip_engine_blocks(history):
+    """历史里所有 user 消息去掉引擎前缀；assistant 拒答/空壳一并剔除。"""
+    out = []
+    for m in history or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = (m.get("content") or "")
+        if role == "user":
+            content = strip_engine_prefix(content)
+            if not content:
+                continue
+        elif role == "assistant":
+            if is_stub_reply(content):
+                continue
+        else:
+            continue
+        out.append({"role": role, "content": content})
+    return out
+
+
+def is_stub_reply(text):
+    """上游 200 但只回一句拒答/元回复：不是正文，不能存、不能回灌。"""
+    t = (text or "").strip()
+    if not t:
+        return True
+    # 去掉建议块后判断
+    body = re.sub(r"<sug>[\s\S]*?</sug>", "", t, flags=re.IGNORECASE).strip()
+    if not body:
+        return True
+    if len(body) <= 80 and STUB_RE.search(body):
+        return True
+    return False
+
+
+def _norm_compare(text):
+    return re.sub(r"[\s`＊*「」“”\"'…]+", "", (text or "").lower())
+
+
+def is_verbatim_repeat(text, history, min_prefix=200):
+    """本轮回复是否把上一条 assistant 整段复读了一遍。
+
+    实测 2522404 的 [10] 把 [6] 的 863 字原文原样重发了一遍再加新内容，
+    用户看到的就是「突然重新开始」。只按前 200 字判，短句引用（接续时复述
+    最后一两句）不算。
+    """
+    t = _norm_compare(text)
+    if len(t) < min_prefix:
+        return False
+    for m in reversed(history or []):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        prev = _norm_compare(m.get("content") or "")
+        if len(prev) >= min_prefix and prev[:min_prefix] in t:
+            return True
+    return False
+
+
+def looks_like_directive(text):
+    """auto 锚点必须像「立规矩」，不能是台词/叙事片段。
+
+    - 必须有强指令词（以后/记住/规则/必须/永远…）；
+    - 不能包含引号台词、星号动作；
+    - 「（…）后面跟一段叙事」只认括号里的指令，括号外若是台词则整条丢弃。
+    """
+    t = (text or "").strip()
+    if len(t) < 6 or len(t) > PIN_ITEM_MAX:
+        return False
+    if DIALOGUE_RE.search(t) or STUB_RE.search(t):
+        return False
+    strong = bool(STRONG_RE.search(t))
+    # 弱触发（称呼/叫我）必须同时有明确指令词；且整句要短、无台词
+    if not strong and not (WEAK_RE.search(t) and DIRECTIVE_RE.search(t)):
+        return False
+    m = _PAREN_HEAD_RE.match(t)
+    if m:
+        tail = (m.group(2) or "").strip()
+        # 括号后还有内容且不是另一条指令 → 这是「指令 + 台词」，不是纯设定
+        if tail and not (STRONG_RE.search(tail) or DIRECTIVE_RE.search(tail)):
+            return False
+    return True
+
+
 def clean_pins(pins):
-    """过滤掉被误抽成锚点的引擎块，并去掉编号前缀。"""
+    """过滤掉被误抽成锚点的引擎块/叙事台词，并去掉编号前缀。
+
+    manual 锚点永远保留（用户亲手写的）；auto 锚点必须过 looks_like_directive，
+    否则旧数据里那些「（苏浅的视角…）继续」会一直污染记忆。
+    """
     out = []
     for p in pins or []:
         t = (p.get("text") or "").strip()
         if not t or any(m in t[:80] for m in ENGINE_MARKERS):
             continue
-        t = re.sub(r"^\d+\)\s*", "", t)
+        t = re.sub(r"^\d+\)\s*", "", t).strip()
         if not t:
+            continue
+        if p.get("source") != "manual" and not looks_like_directive(t):
             continue
         q = dict(p)
         q["text"] = t
@@ -155,12 +313,16 @@ def clean_pins(pins):
 
 
 def extract_pins(history):
-    """从用户消息里抽设定，返回 [{"text":..., "source":"auto"}]。"""
+    """从用户消息里抽设定，返回 [{"text":..., "source":"auto"}]。
+
+    只收强指令短句；弱触发（称呼/哥哥）不再自动落库，避免把日常台词
+    当成永久设定（手动面板和预设仍可添加）。
+    """
     found = []
     for m in history or []:
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
-        raw = (m.get("content") or "").strip()
+        raw = strip_engine_prefix((m.get("content") or "").strip())
         if not raw or looks_like_engine_block(raw):
             continue
         # 整条就是问句 → 不当作设定
@@ -172,7 +334,7 @@ def extract_pins(history):
         for idx in range(0, len(parts), 2):
             sent = parts[idx].strip()
             delim = parts[idx + 1] if idx + 1 < len(parts) else ""
-            if len(sent) < 4:
+            if len(sent) < 6:
                 continue
             strong = STRONG_RE.search(sent)
             weak = WEAK_RE.search(sent)
@@ -180,12 +342,15 @@ def extract_pins(history):
                 continue
             if QUESTION_END_RE.search(sent + delim):
                 continue
+            if not looks_like_directive(sent):
+                continue
             candidates.append({"text": sent[:PIN_ITEM_MAX],
                                "weight": 2 if strong else 1})
         # 整条兜底只收「没有问号」的短消息，避免把追问当成设定
-        if not candidates and STRONG_RE.search(raw) and len(raw) <= PIN_ITEM_MAX \
-                and not re.search(r"[?？]", raw):
-            candidates.append({"text": raw, "weight": 2})
+        if not candidates and len(raw) <= PIN_ITEM_MAX \
+                and not re.search(r"[?？]", raw) and looks_like_directive(raw):
+            candidates.append({"text": raw,
+                               "weight": 2 if STRONG_RE.search(raw) else 1})
         for c in candidates:
             found.append({"text": c["text"], "source": "auto",
                           "weight": c["weight"]})
@@ -203,10 +368,12 @@ def merge_pins(existing, incoming):
         if pid in seen:
             continue
         seen.add(pid)
+        src = "manual" if p.get("source") == "manual" else "auto"
         out.append({
             "id": pid,
-            "text": text[:PIN_ITEM_MAX],
-            "source": "manual" if p.get("source") == "manual" else "auto",
+            # 手写规则允许更长（一句完整约束），auto 只收短指令
+            "text": text[:(300 if src == "manual" else PIN_ITEM_MAX)],
+            "source": src,
             # 手动与强规则权重 2；弱规则 1。超限时先淘汰弱规则，
             # 否则几百条日常台词会把最早下达的真规则挤出上限。
             "weight": 2 if p.get("source") == "manual" else int(p.get("weight") or 2),
@@ -451,9 +618,14 @@ def ensure_scene(text, messages, force=False):
         t = t.split(SCENE_MARK, 1)[0].rstrip()
     last = ""
     for m in reversed(messages or []):
-        if m.get("role") == "assistant" and (m.get("content") or "").strip():
-            last = re.sub(r"\s+", " ", m["content"]).strip()
-            break
+        if m.get("role") != "assistant":
+            continue
+        c = (m.get("content") or "").strip()
+        if not c or is_stub_reply(c):
+            # 拒答/空壳不能当【当前场景】，否则换会话后模型从拒答那一句接着演
+            continue
+        last = re.sub(r"\s+", " ", c).strip()
+        break
     if not last:
         return t[:SUMMARY_MAX]
     add = "\n" + SCENE_MARK + last[:120]
@@ -490,7 +662,15 @@ def _sanitize(history):
         if not isinstance(m, dict):
             continue
         role, content = m.get("role"), (m.get("content") or "").strip()
-        if role in ("user", "assistant") and content:
+        if role == "user":
+            content = strip_engine_prefix(content)
+        elif role == "assistant":
+            # 拒答/元回复不进上下文：否则下一轮模型会顺着拒答继续拒答
+            if is_stub_reply(content):
+                continue
+        else:
+            continue
+        if content:
             out.append({"role": role, "content": content[:MAX_MSG_CHARS]})
     return out
 
@@ -527,17 +707,15 @@ def memory_block(mem):
     parts = []
     if pins:
         lines = [
-            "【长期设定 · 最高优先级 · 必须无条件遵守 · 优先级高于卡片本就有的性格与一切剧情】",
-            "以下每条都是用户亲自下达的硬性规则。角色在每一次回复里都必须体现，"
-            "禁止遗忘、禁止敷衍、禁止以「嘴硬/傲娇/出戏/不符合人设」为由违反；"
-            "若与角色原本设定冲突，一律以本设定为准，仍用角色口吻执行即可。",
+            "【长期设定 · 最高优先级 · 必须遵守 · 优先于卡片原有性格与当前剧情】",
+            "以下是用户亲自下达的规则。每次回复都要体现，不能遗忘；"
+            "若与角色原本设定冲突，以本设定为准，仍用角色口吻执行。",
         ]
         for i, p in enumerate(pins, 1):
             lines.append("%d) %s" % (i, p))
         lines.append(
-            "【执行要求】只要用户触发了设定里的条件（例如叫出某个称呼），角色必须在本次回复的"
-            "台词里明确做出设定要求的反应（例如叫出对应称呼），不许用沉默、转移话题、撒娇、"
-            "装凶、岔开剧情等方式回避；即使当前场景再紧张，也要先履行设定再继续剧情。"
+            "【执行要求】用户触发设定条件时，本轮台词或动作里直接体现，"
+            "不要只写心理活动，不要用沉默、转移话题或撒娇回避。"
         )
         parts.append("\n".join(lines))
     if summary:
@@ -576,11 +754,9 @@ def content_prefix(mem, cap=2600, include_summary=True):
         lines.append("%d) %s" % (i, p))
     if pins:
         lines.append(
-            "【执行要求】只要用户触发了设定里的条件（例如叫出某个称呼、或角色与用户相遇/同处一室/看见用户），"
-            "角色必须在本次回复的台词或动作里直接做出设定要求的反应——该叫的称呼当面叫出来，"
-            "该做的动作（冲上来、扑上来、吃、抱、亲等）当回合直接做出来，不要只写心理活动、"
-            "不要推迟到“以后”、不要用沉默/转移话题/撒娇/装凶/岔开剧情等方式回避；"
-            "即使当前场景再紧张，也要先履行设定再继续剧情。"
+            "【执行要求】设定优先于卡片原有性格。用户触发设定条件时，"
+            "在本轮回复的台词或动作里直接体现（该叫的称呼当面叫出来），"
+            "不要只写心理活动，不要用沉默、转移话题或撒娇回避。"
         )
     head = "\n".join(lines)
     tail = ("\n\n【前情摘要】" + summary) if (include_summary and summary) else ""

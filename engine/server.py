@@ -2207,7 +2207,11 @@ def run_site_chat(payload, emit, stop_event=None):
                 if use_memory:
                     # 客户端传来的 history 不含本轮 assistant 回复；摘要窗口
                     # 必须把刚生成的这段也算进去，否则要等到第 9 轮才凑够 16 条。
-                    _sum_hist = list(history or []) + [
+                    _base = list(history or [])
+                    if not (_base and _base[-1].get("role") == "user"
+                            and (_base[-1].get("content") or "").strip() == prompt):
+                        _base.append({"role": "user", "content": prompt})
+                    _sum_hist = _base + [
                         {"role": "assistant", "content": _strip_sug(final_text)}]
                     _msgs = memlib.sanitize_history(_sum_hist)
                     _up = memlib.summary_up(_msgs, mem)

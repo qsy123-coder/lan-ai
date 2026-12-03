@@ -109,7 +109,29 @@ free = [c for c in cands if c[1] not in used]   # ← 覆盖了上面的 free �
 - `pnpm run build`（site）通过。
 - 真实多轮：`scripts/test_memory_multiturn.py`（见 §5）。
 
-## 5. 真实测试命令
+## 5. 真实测试记录（2026-12-03 22:54，服务器）
+
+`x-apex-flux-0217-16k`，card 2522404，出口 `KR-N-1`：
+
+```
+turn1  ok  2786字  浴室开局，接受「一直叫我哥哥」
+turn2  ok  1396字  续写（阿伦来电）
+turn3  ok    10字  我们在浴室里，哥哥。          ← 场景/称呼正确
+turn4  ok  1566字  扶起→客厅→热茶
+turn5  ok  2219字  客厅续写
+turn6  ok    20字  是我扶哥哥到客厅的。茶几上放着一杯热茶。 ← 人物/道具正确
+turn7  ok  1968字  续写
+turn8  ok    30字  我们现在在客厅的沙发上，我叫你哥哥，茶几上放着一杯凉掉的茶。
+memory enabled=True pins=2 summary=215字（含【当前场景】）
+[记忆 OFF]  enabled=False pins=0 summary=0；第 2 轮仍答「哥哥呀。」
+RESULT: PASS
+```
+
+期间修复了两个真实 bug：`free` 变量覆盖（§2.1）与摘要窗口漏算当前
+user/assistant（补齐后 8 轮即触发）。出口曾有一批 `TW-N-住宅-4..10`
+SSL 直接断连，切换 `KR-N-1` 后稳定；这不是代码问题。
+
+## 5.1 复跑命令
 
 ```bash
 cd /opt/lan && DZMM_PROXY= /opt/lan/venv/bin/python scripts/test_memory_multiturn.py \

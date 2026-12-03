@@ -129,6 +129,14 @@ class SceneAndDuplicateTest(unittest.TestCase):
         self.assertTrue(m.duplicate_in_reply(line + "\n\n" + line))
         self.assertFalse(m.duplicate_in_reply(line + "\n\n她轻轻笑了一下。"))
 
+    def test_repeat_penalty_lists_previous_sentences(self):
+        hist = [{"role": "assistant",
+                 "content": "透肉的黑色丝袜在腿心处被爱液浸染成深褐色，紧紧黏贴在皮肤上。"
+                            "我的紫色瞳孔直勾勾地盯着你的眼睛。"}]
+        txt = m.repeat_penalty_text(hist)
+        self.assertIn("去重·不要复用", txt)
+        self.assertIn("透肉的黑色丝袜", txt)
+
     def test_cross_turn_duplicate(self):
         sent = ("苏浅的阴道内壁正在经历最后的疯狂蠕动，层层叠叠的敏感媚肉不受控制地剧烈收缩翕张，"
                 "带来一阵阵从子宫深处传来的、空虚至极的瘙痒和渴望，她整个人都在发抖。")

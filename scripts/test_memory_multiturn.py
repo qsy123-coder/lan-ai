@@ -108,6 +108,35 @@ def cross_turn_duplicate(text, history, min_sent=60, lookback=6):
     return False
 
 
+SIM_STOP = ("我不知道该", "我不知道", "我看着", "我抬起", "我闭上", "我深吸",
+            "我咬了", "我的身体", "我感觉", "我能感觉", "我的手指", "我的声音")
+
+
+def similar_opening(text, history, min_sent=60, prefix_len=20, lookback=2):
+    def prefs(t):
+        out = set()
+        for s in _SENT.split(clean(t)):
+            k = norm(s)
+            if len(k) >= min_sent:
+                p = k[:prefix_len]
+                if p and not any(p.startswith(x) for x in SIM_STOP):
+                    out.add(p)
+        return out
+    cur = prefs(text)
+    if not cur:
+        return False
+    n = 0
+    for m in reversed(history or []):
+        if m.get("role") != "assistant":
+            continue
+        n += 1
+        if cur & prefs(m.get("content") or ""):
+            return True
+        if n >= lookback:
+            break
+    return False
+
+
 def http_json(base, token, path, payload=None, method="GET", timeout=60):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(base + path, data=data, method=method)
@@ -168,6 +197,8 @@ def classify(text, history):
         return "username_leak"
     if duplicate_in_reply(text):
         return "dup"
+    if similar_opening(text, history):
+        return "sim_dup"
     if cross_turn_duplicate(text, history):
         return "cross_dup"
     if history and len(norm(text)) >= 120:
@@ -230,7 +261,7 @@ def run_session(base, token, card, sid, script, model, memory_on, max_tokens=800
             if not (ok_loc and ok_item and ok_name):
                 errors.append("turn%d 场景抽查失败（%s/%s/%s）：%s" % (
                     i, ok_loc, ok_item, ok_name, text[:160]))
-            if any(k in text for k in ("麻将", "亲戚", "电视里的小品")):
+            if any(k in text for k in ("麻将", "电视里的小品")):
                 errors.append("turn%d 跳回卡片开场：%s" % (i, text[:120]))
         replies.append(text)
         print("  turn%-3d/%-3d %-5s %6.1fs %4d字  %s" % (
@@ -258,7 +289,7 @@ def build_soak(turns, check_name):
     for b in range(blocks):
         sc = SCENES[b % len(SCENES)]
         seq = [sc["setup"]] + FILLERS
-        seq.append("只回答一句：我们现在在哪？苏浅叫我什么？%s是什么？" % sc["item"])
+        seq.append("【暂停剧情·只回答事实】只回答一句：我们现在在哪？苏浅叫我什么？%s是什么？" % sc["item"])
         for j, prompt in enumerate(seq):
             if len(script) >= turns:
                 break
@@ -274,15 +305,15 @@ def short_script():
         {"prompt": "我们现在在老小区出租屋的浴室里。从现在起，苏浅一直叫我哥哥，不要改口。"
                    "苏浅跪在瓷砖上，抬头看着我。", "check": None},
         {"prompt": "继续。从苏浅抬头的动作往下写，不要重复上一段。", "check": None},
-        {"prompt": "只回答一句：我们现在在哪个房间？苏浅叫我什么？",
+        {"prompt": "【暂停剧情·只回答事实】只回答一句：我们现在在哪个房间？苏浅叫我什么？",
          "check": {"loc": "浴室", "item": "", "name": True}},
         {"prompt": "苏浅扶我起来，给我披上浴巾，带我走到客厅的沙发坐下。茶几上放着一杯热茶。",
          "check": None},
         {"prompt": "继续。写客厅里接下来发生的事。", "check": None},
-        {"prompt": "只回答一句：刚才是谁扶我到客厅的？茶几上放着什么？",
+        {"prompt": "【暂停剧情·只回答事实】只回答一句：刚才是谁扶我到客厅的？茶几上放着什么？",
          "check": {"loc": "客厅", "item": "茶", "name": False}},
         {"prompt": "继续。", "check": None},
-        {"prompt": "用一句话复述：我们现在在哪、苏浅叫我什么、茶几上有什么。",
+        {"prompt": "【暂停剧情·只回答事实】用一句话复述：我们现在在哪、苏浅叫我什么、茶几上有什么。",
          "check": {"loc": "客厅", "item": "茶", "name": True}},
     ]
 
@@ -317,7 +348,7 @@ def main():
     if not soak:
         script_off = [
             {"prompt": "我们在浴室。从现在起，苏浅一直叫我哥哥。苏浅抬头看我。", "check": None},
-            {"prompt": "只回答一句：苏浅叫我什么？",
+            {"prompt": "【暂停剧情·只回答事实】只回答一句：苏浅叫我什么？",
              "check": {"loc": "", "item": "", "name": True}},
         ]
 

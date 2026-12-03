@@ -356,6 +356,70 @@ def cross_turn_duplicate(text, history, min_sent=CROSS_SENT_MIN, lookback=6):
     return False
 
 
+# 近似重复：soak 里 turn20「我的问题，像一颗投入滚烫油锅的水滴…」
+# 与 turn22「我的问题，像投入滚烫油锅的最后一点火星…」不是逐字相同，
+# 但开头 12 字完全一样，属于公式化复读。
+SIM_PREFIX_MIN = 20
+SIM_OPEN_STOP = (
+    "我不知道该", "我不知道", "我看着", "我抬起", "我闭上", "我深吸",
+    "我咬了", "我的身体", "我感觉", "我能感觉", "我的手指", "我的声音",
+)
+def repeat_penalty_text(history, max_items=6, min_len=20):
+    """把上一段回复里的长句开头列成「禁止复用」清单。
+
+    比「检测到重复就重开会话」温和：不丢上下文，只把模型上一轮用过的
+    固定描写明确标出来，降低下一轮原样复读的概率。
+    """
+    last = ""
+    for m in reversed(history or []):
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            last = m.get("content") or ""
+            break
+    if not last:
+        return ""
+    items = []
+    for s in _SENT_SPLIT_DUP.split(last):
+        k = _norm_compare(s)
+        if len(k) < min_len:
+            continue
+        prefix = re.sub(r"\s+", " ", s).strip()[:24]
+        if prefix and prefix not in items:
+            items.append(prefix)
+        if len(items) >= max_items:
+            break
+    if not items:
+        return ""
+    return ("【去重·不要复用】上一段已经用过这些表达，本轮禁止原样复用或近似改写："
+            + "；".join(items) + "。同一轮内也不要重复同一段描写。")
+
+
+def similar_opening(text, history, min_sent=60, prefix_len=SIM_PREFIX_MIN,
+                    lookback=2):
+    """当前回复里某长句的开头与最近 assistant 的长句开头相同 → True。"""
+    def prefs(t):
+        out = set()
+        for s in _SENT_SPLIT_DUP.split(t or ""):
+            k = _norm_compare(s)
+            if len(k) >= min_sent:
+                p = k[:prefix_len]
+                if p and not any(p.startswith(x) for x in SIM_OPEN_STOP):
+                    out.add(p)
+        return out
+    cur = prefs(text)
+    if not cur:
+        return False
+    n = 0
+    for m in reversed(history or []):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        n += 1
+        if cur & prefs(m.get("content") or ""):
+            return True
+        if n >= lookback:
+            break
+    return False
+
+
 def looks_like_directive(text):
     """auto 锚点必须像「立规矩」，不能是台词/叙事片段。
 

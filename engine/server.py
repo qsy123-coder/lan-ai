@@ -653,6 +653,13 @@ def build_body(chat_id, card_id, model, max_tokens, prompt, history=None, memory
     content += USER_NAME_RULE
     # 有历史才有「续写」可言；首轮只要格式，避免模型以为在接上一段。
     content += CONTINUATION_RULE if history else FORMAT_RULE
+    # 把上一段用过的长句开头列出来，明确禁止复用（比直接重开会话温和）。
+    penalty = memlib.repeat_penalty_text(history)
+    if penalty:
+        content += "\n\n" + penalty
+    # 事实问答要放在最后：压过上面的续写要求。
+    if FACT_ANSWER_RE.search(prompt):
+        content += FACT_ANSWER_RULE
     if want_sug is None:
         want_sug = SUG_INSTR
     if want_sug:
@@ -1327,6 +1334,13 @@ CONTINUATION_RULE = (
 FORMAT_RULE = (
     "\n\n【正文格式】简体中文；动作与心理用 *…*，对白用「…」；"
     "不要标题、编号、总结、分析或出戏说明。"
+)
+# 用户问事实（「只回答」「复述」）时，暂停剧情推进，先答问题。
+FACT_ANSWER_RE = re.compile(r"(只回答|暂停剧情|复述|只陈述)")
+FACT_ANSWER_RULE = (
+    "\n\n【事实问答·最高优先级】本轮暂停剧情推进，只回答用户问的事实"
+    "（地点、称呼、物品、人物、刚发生的事），不要续写、不要描写动作或心理、"
+    "不要用「他」指代用户。"
 )
 USER_NAME_RE = re.compile(r"用户[A-Za-z0-9_-]{4,}")
 

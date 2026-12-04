@@ -740,6 +740,7 @@ def build_body(chat_id, card_id, model, max_tokens, prompt, history=None, memory
     # 有历史才有「续写」可言；首轮只要格式，避免模型以为在接上一段。
     content += CONTINUATION_RULE if history else FORMAT_RULE
     content += LOGIC_RULE
+    content += USER_INTENT_RULE
     # 把上一段用过的长句开头列出来，明确禁止复用（比直接重开会话温和）。
     penalty = memlib.repeat_penalty_text(history)
     if penalty:
@@ -1472,6 +1473,13 @@ LOGIC_RULE = (
     "\n\n【对话逻辑】用户直接问角色时，角色先正面回答，不要把问题原样丢回给用户再自答；"
     "如果上一段角色有没说完的话或没回答的问题，本轮先把它接完，再处理用户的新问题；"
     "不要凭空补写上一段没有发生的床戏、场景或人物状态。"
+)
+# 用户输入优先：不要把「累了/陪我」当成继续上一段动作的引子。
+USER_INTENT_RULE = (
+    "\n\n【用户输入优先】用户这句话如果是新的情绪、需求或指令（累了、陪我、停下、换场景、问问题），"
+    "角色必须先正面回应用户这句话，再继续或调整动作；不要无视用户输入、直接续写卡片开场或上一段的动作；"
+    "不要把“陪我待一会儿”直接当成性邀请。每轮至少推进一个新信息或动作变化，"
+    "不要反复描述同一个动作/同一段场景来凑长度。"
 )
 # 用户问事实（「只回答」「复述」）时，暂停剧情推进，先答问题。
 FACT_ANSWER_RE = re.compile(r"(只回答|暂停剧情|复述|只陈述)")

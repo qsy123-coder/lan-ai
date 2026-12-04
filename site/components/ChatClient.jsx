@@ -304,6 +304,8 @@ export default function ChatClient({ card, initialSession }) {
   const [sessions, setSessions] = useState([]);
   const [note, setNote] = useState("");
   const [showPanel, setShowPanel] = useState(true);
+  // 往上滑找旧对话时，浮出「跳到我的上一条」按钮
+  const [showJump, setShowJump] = useState(false);
   // 手机端会话抽屉：与设置抽屉独立开关
   const [showSess, setShowSess] = useState(false);
   const [pool, setPool] = useState(null);
@@ -642,11 +644,48 @@ export default function ChatClient({ card, initialSession }) {
     box.current.scrollTop = box.current.scrollHeight;
   }, [msgs, streaming]);
 
+  // 切换会话/消息变化后重算「我的上一条」按钮；空会话不显示
+  useEffect(() => {
+    const el = box.current;
+    if (!el) {
+      setShowJump(false);
+      return;
+    }
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowJump(dist > 240 && msgs.some((m) => m.role === "user"));
+  }, [msgs, sessionId]);
+
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stick.current = dist < 80;
+    // 离开底部一定距离、且确实有用户消息时，显示「我的上一条」导航
+    setShowJump(dist > 240 && msgs.some((m) => m.role === "user"));
   };
+
+  const jumpToPrevUser = useCallback(() => {
+    const el = box.current;
+    if (!el) return;
+    const nodes = Array.from(el.querySelectorAll('[data-role="user"]'));
+    if (!nodes.length) return;
+    const top = el.getBoundingClientRect().top;
+    // 找当前视口顶部附近及以上的最后一条用户消息
+    let idx = -1;
+    for (let i = 0; i < nodes.length; i++) {
+      const r = nodes[i].getBoundingClientRect();
+      if (r.top <= top + 60) idx = i;
+      else break;
+    }
+    if (idx < 0) idx = 0;
+    // 已经停在目标上方时，再往上一条，支持连续点击逐条回溯
+    if (idx > 0) {
+      const r = nodes[idx].getBoundingClientRect();
+      if (r.top >= top - 6 && r.top <= top + 80) idx -= 1;
+    }
+    const delta = nodes[idx].getBoundingClientRect().top - top;
+    el.scrollTo({ top: el.scrollTop + delta - 12, behavior: "smooth" });
+  }, []);
 
   const save = useCallback(
     (list, lastText) => {
@@ -1272,7 +1311,7 @@ export default function ChatClient({ card, initialSession }) {
           }}
         />
 
-        <main className="chat-main">
+        <main className="chat-main" style={{ position: "relative" }}>
           <div className="chat-head">
             {/* 手机端：打开对话抽屉 */}
             <button
@@ -1387,7 +1426,11 @@ export default function ChatClient({ card, initialSession }) {
               parsed.text = sanitizeName(parsed.text);
               if (parsed.sug.length) parsed.sug = parsed.sug.map(sanitizeName);
               return (
-                <div className={`turn ${isUser ? "me" : "them"}`} key={m.id || i}>
+                <div
+                  className={`turn ${isUser ? "me" : "them"}`}
+                  key={m.id || i}
+                  data-role={m.role}
+                >
                   {!isUser ? (
                     <div className="turn-head">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1513,6 +1556,32 @@ export default function ChatClient({ card, initialSession }) {
               </button>
             )}
           </div>
+
+          {showJump ? (
+            <button
+              type="button"
+              onClick={jumpToPrevUser}
+              title="跳到最近一条我的输入"
+              style={{
+                position: "absolute",
+                right: 18,
+                bottom: 92,
+                zIndex: 20,
+                padding: "8px 13px",
+                borderRadius: 999,
+                border: "1px solid rgba(32,41,41,0.16)",
+                background: "rgba(255,255,255,0.94)",
+                color: "var(--ink)",
+                boxShadow: "0 4px 16px rgba(0,0,0,0.14)",
+                cursor: "pointer",
+                fontSize: 13,
+                lineHeight: 1.2,
+                backdropFilter: "blur(8px)",
+              }}
+            >
+              ↑ 我的上一条
+            </button>
+          ) : null}
 
           <div className="composer">
             <div className="composer-inner">

@@ -1734,13 +1734,15 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
             continue
 
         # 余额/会话问题：带着已有正文返回，避免前端只看到半段
-        log("round %d 停止：status=%s error=%s"
+        log("round %d 停止：status=%s reason=%s error=%s"
             % (i + 1, res.get("status"),
-               str(res.get("error") or res.get("reason") or "")[:160]), "warn")
+               res.get("upgradeReason") or res.get("reason") or "",
+               str(res.get("error") or "")[:160]), "warn")
         if text:
             return {"status": "ok", "text": text, "done": True,
                     "partial": True, "stopped_by": res.get("status"),
-                    "stopped_reason": res.get("reason") or res.get("error"),
+                    "stopped_reason": (res.get("upgradeReason")
+                                       or res.get("reason") or res.get("error")),
                     "last_text": last_text}
         return res
     return {"status": "ok", "text": text, "done": True, "rounds": rounds,
@@ -2188,16 +2190,20 @@ def run_site_chat(payload, emit, stop_event=None):
     # 多轮续写要预留每一轮的预扣：只用余额刚好够 1 轮的号，第二轮回
     # upgrade_needed/credit，前端就只看到一轮、光标停在末尾。
     if not free and rounds > 1:
-        need = MIN_PREPAY * rounds + 0.5
+        # 每轮实际结算远不止 MIN_PREPAY：Pulse 128K 8 轮实测在余额 ~26 的号上
+        # 第 4 轮就 upgrade_needed。按每轮 5 分预留，并优先用余额最高的号。
+        need = max(MIN_PREPAY * rounds + 0.5,
+                   5.0 * rounds + 5.0,
+                   (max_tokens / 1000.0) * 0.5 * rounds + 3.0)
         affordable = [c for c in cands if c[0] >= need]
         if affordable:
-            cands = affordable
-            log("多轮续写 %d 轮：筛选余额 ≥ %.1f 的号 %d 个"
-                % (rounds, need, len(cands)))
+            cands = sorted(affordable, key=lambda c: -c[0])
+            log("多轮续写 %d 轮：筛选余额 ≥ %.1f 的号 %d 个，用最高 %s(%.1f)"
+                % (rounds, need, len(cands), cands[0][1], cands[0][0]))
         else:
             cands.sort(key=lambda c: -c[0])
-            log("多轮续写 %d 轮：没有余额 ≥ %.1f 的号，改用最高余额号"
-                % (rounds, need), "warn")
+            log("多轮续写 %d 轮：没有余额 ≥ %.1f 的号，改用最高余额 %s(%.1f)"
+                % (rounds, need, cands[0][1], cands[0][0]), "warn")
     if not cands:
         emit("end", {"reason": "no_credit", "message": "池子里没有可用额度"})
         return
@@ -2447,6 +2453,7 @@ def run_site_chat(payload, emit, stop_event=None):
                               "model": model, "rounds": rounds,
                               "partial": bool(res.get("partial")),
                               "stoppedBy": res.get("stopped_by"),
+                              "stoppedReason": res.get("stopped_reason"),
                               "suggestPending": bool(suggest_pending)})
             # 用户已经拿到正文；摘要丢到后台，失败也不影响这次回复
             try:

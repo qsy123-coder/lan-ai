@@ -968,7 +968,7 @@ export default function ChatClient({ card, initialSession }) {
               d.userCredit != null ? ` · 我的积分 ${Number(d.userCredit).toFixed(2)}` : "";
             const part =
               d.partial && Number(d.rounds) > 1
-                ? ` · 续写未完成（${d.stoppedBy || "中断"}）`
+                ? ` · 续写未完成（${d.stoppedReason || d.stoppedBy || "中断"}）`
                 : "";
             const sugg = d.suggestPending ? " · 建议生成中…" : "";
             setNote(

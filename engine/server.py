@@ -301,6 +301,15 @@ def rotate_egress():
                 if n not in ("REJECT", "COMPATIBLE", "GLOBAL")]
         if not alln:
             return None
+        # 已经在直连且直连健康：不要每次错误都花 4×4s 去试一遍坏节点
+        if PROXY_OVERRIDE[0] == "":
+            if _egress_health():     # 当前就是直连
+                return "DIRECT"
+            PROXY_OVERRIDE[0] = None
+        elif now == "DIRECT":
+            PROXY_OVERRIDE[0] = None
+            if _egress_health():
+                return "DIRECT"
         order = []
         for n in EGRESS_PREFERRED + alln:
             if n in alln and n not in order and n != now and n != "DIRECT":

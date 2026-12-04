@@ -741,6 +741,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/nav-bg-match` | 导航行与自定义建议行背景改为 `var(--ch-bg)`（与消息区同色），去掉残留的 `--ch-surface` 白色条；导航按钮单独渐隐（notes/066） | 已上线 |
 | 2026-12-04 | `chore/remove-custom-sug` | 删除底部自定义建议卡片整块（CKEY/state/effects/add-del/JSX/背景），`.msgs` 直接接 composer（notes/067） | 已上线 |
 | 2026-12-04 | `fix/history-merge` | `/site/history` 跨 chat 合并同一 session（按 at 升序、跳过重复卡片开场、连续 assistant 合并）；新增 LOGIC_RULE 防问答反转/丢未说完的问题（notes/068） | 已上线 |
+| 2026-12-04 | `fix/user-intent-relevance` | 新增 USER_INTENT_RULE：先回应用户的新情绪/需求再续写，禁止把「陪我」当性邀请、反复同一动作凑长度；修 908186e1「今天有点累」被无视（notes/069） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

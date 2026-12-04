@@ -968,15 +968,18 @@ export default function ChatClient({ card, initialSession }) {
               d.userCredit != null ? ` · 我的积分 ${Number(d.userCredit).toFixed(2)}` : "";
             const part =
               d.partial && Number(d.rounds) > 1
-                ? ` · 续写未完成（${d.stoppedBy || "中断"}）`
+                ? ` · 续写未完成（${d.stoppedReason || d.stoppedBy || "中断"}）`
                 : "";
             const sugg = d.suggestPending ? " · 建议生成中…" : "";
+            const fb = d.fallbackModel
+              ? ` · 余额不足，后段改用 ${d.fallbackModel}`
+              : "";
             setNote(
               d.free
-                ? `完成 · 无限模型零扣费${mine}${part}`
+                ? `完成 · 无限模型零扣费${mine}${part}${fb}`
                 : d.credit != null
-                  ? `完成 · ${d.account} · 余额 ${Number(d.credit).toFixed(2)}${mine}${part}${sugg}`
-                  : `完成${mine}${part}${sugg}`
+                  ? `完成 · ${d.account} · 余额 ${Number(d.credit).toFixed(2)}${mine}${part}${fb}${sugg}`
+                  : `完成${mine}${part}${fb}${sugg}`
             );
             loadPool();
           } else if (ev === "suggestion") {

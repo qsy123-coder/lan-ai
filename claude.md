@@ -725,6 +725,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-11-24 | `chore/secret-scan-gate` | 凭证扫描器 `scripts/scan_secrets.py`（HIGH=JWT/Bearer/云 key/Supabase cookie；MED=password/uuid 赋值与内联 `password:`）；写进提交前门禁；修正 `.gitignore` 对三个 sub.yaml 的说明（flow 单行内联凭证，行首匹配抓不到） | 已上线（fa4c145） |
 | 2026-12-03 | `fix/memory-toggle-continuity` | 长期记忆开关 + 引擎块回灌清洗 + auto 锚点指令闸 + 拒答/复读重试；修 `free` 变量覆盖付费分支、摘要窗口漏算当前轮（notes/065） | 已上线并真实多轮 PASS |
 | 2026-12-04 | `fix/markup-clean` | 正文清理反引号与 `**` 加粗：引擎 `_clean_markup` + 流式/complete + 前端 `splitSug`，保留单 `*动作*`；新增 markup 测试/分析（notes/065 §6） | 已上线 |
+| 2026-12-04 | `fix/egress-health` | 出口切换先健康检查：坏节点跳过 + 坏节点冷却 + 直连兜底 + 网络错误换 2 次/同号重试；修「上游连接失败（出口节点异常）」频繁出现（notes/065 §7） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

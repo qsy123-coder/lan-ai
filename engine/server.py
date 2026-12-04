@@ -246,37 +246,123 @@ def gate_cooldown_left():
 MIHOMO_API = os.environ.get("MIHOMO_API", "")
 MIHOMO_SECRET = os.environ.get("MIHOMO_SECRET", "")
 EGRESS_ROTATE = os.environ.get("EGRESS_ROTATE", "1") != "0"
+# 节点健康检查：旧实现只按 GLOBAL 列表顺序切下一个，经常切到 SSL 直接断连的
+# 死节点，于是每个请求都吃「上游连接失败（出口节点异常）」。现在切完先打一发
+# 首页做 TLS 健康检查，失败就跳过；连续失败则直连兜底。
+EGRESS_MAX_TRY = max(1, int(os.environ.get("EGRESS_MAX_TRY", "4")))
+EGRESS_HEALTH_TIMEOUT = float(os.environ.get("EGRESS_HEALTH_TIMEOUT", "4"))
+EGRESS_BAD_TTL = int(os.environ.get("EGRESS_BAD_TTL", "600"))
+EGRESS_PREFERRED = [x.strip() for x in os.environ.get(
+    "EGRESS_PREFERRED",
+    "自动选择,主代理,KR-N-1,US-N-1,SG-N-1,JP-N-1,HK-N-1").split(",") if x.strip()]
+EGRESS_BAD = {}
+EGRESS_LOCK = threading.Lock()
+# None=用 PROXY；""=临时直连（mihomo API 都不可达时兜底）
+PROXY_OVERRIDE = [None]
+
+
+def _egress_health():
+    """通过当前 mihomo 出口打一发 dzmm 首页；拿到任何 HTTP 响应即 TLS 可用。"""
+    try:
+        r = creq.get(BASE + "/", impersonate="chrome", proxies=proxies(),
+                     timeout=EGRESS_HEALTH_TIMEOUT)
+        # 403 多半是 Cloudflare 挑战/封节点，不算可用；418 是 IP 闸门但 TLS 通
+        return r.status_code in (200, 301, 302, 303, 307, 308, 401, 418)
+    except Exception:
+        return False
+
+
+def _mihomo_set(name, h):
+    creq.put(MIHOMO_API + "/proxies/GLOBAL", headers=h, json={"name": name}, timeout=5)
 
 
 def rotate_egress():
-    """把 mihomo GLOBAL 切到下一个节点；成功返回节点名，不可用返回 None。"""
+    """切到一个健康出口；返回节点名（或 "DIRECT"），没有可用节点返回 None。"""
     if not EGRESS_ROTATE or not MIHOMO_API:
         return None
     h = {}
     if MIHOMO_SECRET:
         h["Authorization"] = "Bearer " + MIHOMO_SECRET
-    try:
-        r = creq.get(MIHOMO_API + "/proxies/GLOBAL", headers=h, timeout=5)
-        j = r.json()
-        now = j.get("now")
-        cands = [n for n in (j.get("all") or [])
-                 if n not in ("DIRECT", "REJECT", "COMPATIBLE", "GLOBAL")]
-        if not cands:
+    with EGRESS_LOCK:
+        try:
+            r = creq.get(MIHOMO_API + "/proxies/GLOBAL", headers=h, timeout=5)
+            j = r.json()
+        except Exception as e:
+            # mihomo API 本身不可达：先测直连，能通才临时绕过代理
+            log("mihomo API 不可达（%s），测试直连" % str(e)[:80], "warn")
+            PROXY_OVERRIDE[0] = ""
+            if _egress_health():
+                log("直连可用，临时绕过 mihomo", "warn")
+                return "DIRECT"
+            PROXY_OVERRIDE[0] = None
             return None
-        idx = (cands.index(now) + 1) % len(cands) if now in cands else 0
-        nxt = cands[idx]
-        creq.put(MIHOMO_API + "/proxies/GLOBAL", headers=h, json={"name": nxt}, timeout=5)
-        log("出口切换：%s -> %s" % (now, nxt))
-        return nxt
-    except Exception as e:
-        log("出口切换失败：%s" % str(e)[:120], "warn")
+        now = j.get("now")
+        alln = [n for n in (j.get("all") or [])
+                if n not in ("REJECT", "COMPATIBLE", "GLOBAL")]
+        if not alln:
+            return None
+        # 已经在直连且直连健康：不要每次错误都花 4×4s 去试一遍坏节点
+        if PROXY_OVERRIDE[0] == "":
+            if _egress_health():     # 当前就是直连
+                return "DIRECT"
+            PROXY_OVERRIDE[0] = None
+        elif now == "DIRECT":
+            PROXY_OVERRIDE[0] = None
+            if _egress_health():
+                return "DIRECT"
+        order = []
+        for n in EGRESS_PREFERRED + alln:
+            if n in alln and n not in order and n != now and n != "DIRECT":
+                order.append(n)
+        tried = 0
+        now_ts = time.time()
+        for nxt in order:
+            if EGRESS_BAD.get(nxt, 0) > now_ts:
+                continue
+            try:
+                _mihomo_set(nxt, h)
+            except Exception as e:
+                log("出口切换 %s 失败：%s" % (nxt, str(e)[:80]), "warn")
+                tried += 1
+                if tried >= EGRESS_MAX_TRY:
+                    break
+                continue
+            # 候选节点要按 mihomo 当前出口检查，不能被上一次的直连覆盖影响
+            PROXY_OVERRIDE[0] = None
+            if _egress_health():
+                log("出口切换：%s -> %s（健康检查通过）" % (now, nxt))
+                return nxt
+            EGRESS_BAD[nxt] = time.time() + EGRESS_BAD_TTL
+            log("出口候选 %s 健康检查失败，跳过" % nxt, "warn")
+            tried += 1
+            if tried >= EGRESS_MAX_TRY:
+                break
+        # 直连兜底：仍然走 mihomo 的 GLOBAL=DIRECT
+        try:
+            _mihomo_set("DIRECT", h)
+            PROXY_OVERRIDE[0] = None
+            if _egress_health():
+                log("出口切换：%s -> DIRECT（节点不可用，直连兜底）" % now, "warn")
+                return "DIRECT"
+        except Exception:
+            pass
+        # 恢复原节点，避免把池子留在坏节点上
+        if now:
+            try:
+                _mihomo_set(now, h)
+            except Exception:
+                pass
+        log("出口切换失败：没有可用节点（已尝试 %d 个）" % tried, "error")
         return None
 
 
 # ---------------------------------------------------------------- 基础工具
 
 def proxies():
-    return {"http": PROXY, "https": PROXY} if PROXY else None
+    p = PROXY_OVERRIDE[0]
+    if p is None:
+        p = PROXY
+    return {"http": p, "https": p} if p else None
 
 
 def log(msg, level="info"):
@@ -1877,7 +1963,8 @@ def run_site_chat(payload, emit, stop_event=None):
     """前台聊天：指定 cardId，自动挑号 → 建会话 → 流式生成 → 结算。"""
     pool = load_pool()
     st = load_state()
-    rotated = False   # 本轮是否已经换过出口（最多换一次，避免抖动）
+    rotated = False   # 418 闸门：本轮只换一次出口，避免抖动
+    net_rotations = 0  # 连接层失败：健康检查后最多换 2 次
     try:
         card_id = int(payload.get("cardId"))
     except Exception:
@@ -2088,12 +2175,16 @@ def run_site_chat(payload, emit, stop_event=None):
                                         % int(GATE_COOLDOWN)})
                 return
             if is_network(chat_err):
-                # 连接层失败（节点坏/TLS 断）：换出口重试一次，绝不把账号标成耗尽
+                # 连接层失败（节点坏/TLS 断）：换健康出口重试，绝不把账号标成耗尽
                 emit("switch", {"from": name, "reason": "network", "detail": chat_err})
-                if not rotated:
-                    rotated = True
+                if net_rotations < 2:
+                    net_rotations += 1
                     if rotate_egress():
                         continue
+                    # 连健康节点都没切出来：等 1.5s 再给同一个号一次机会
+                    time.sleep(1.5)
+                    cands.append((credit, name))
+                    continue
                 emit("end", {"reason": "network",
                              "message": "上游连接失败（出口节点异常），请稍后再试。账号额度未受影响。"})
                 return
@@ -2321,12 +2412,15 @@ def run_site_chat(payload, emit, stop_event=None):
                                     % int(GATE_COOLDOWN)})
             return
         if is_network(res.get("error")):
-            # 生成阶段的连接层失败：换出口重试一次，不换号、不扣费
+            # 生成阶段的连接层失败：换健康出口重试，不换号、不扣费
             emit("switch", {"from": name, "reason": "network", "detail": res.get("error")})
-            if not rotated:
-                rotated = True
+            if net_rotations < 2:
+                net_rotations += 1
                 if rotate_egress():
                     continue
+                time.sleep(1.5)
+                cands.append((credit, name))
+                continue
             emit("end", {"reason": "network",
                          "message": "上游连接失败（出口节点异常），请稍后再试。账号额度未受影响。"})
             return

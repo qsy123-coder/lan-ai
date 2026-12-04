@@ -93,7 +93,7 @@ def main():
                 rows.append(json.loads(line))
     rows.sort(key=lambda r: r.get("turn", 0))
 
-    intra, cross_map, scene_jumps, resets, no_link = [], {}, [], [], []
+    intra, cross_map, scene_jumps, resets, no_link, markup = [], {}, [], [], [], []
     prefix_map = {}
     expected = None
     prev_entities = set()
@@ -104,6 +104,8 @@ def main():
             sc = scenes_in(prompt)
             if sc:
                 expected = sc[-1]
+        if "`" in text or "**" in text:
+            markup.append({"turn": turn, "text": text[:100]})
         dparas, dsents = dup_inside(text, args.min_para, args.min_sent)
         if dparas or dsents:
             intra.append({"turn": turn, "paras": dparas[:3], "sents": dsents[:3]})
@@ -136,6 +138,9 @@ def main():
 
     print("file:", args.file)
     print("turns:", len(rows))
+    print("markdown 残留（` / **）:", len(markup))
+    for x in markup[:10]:
+        print("  turn%-3s %s" % (x["turn"], x["text"]))
     print("单条回复内重复:", len(intra))
     for x in intra[:20]:
         print("  turn%-3s paras=%s sents=%s" % (x["turn"], x["paras"], x["sents"]))
@@ -156,15 +161,15 @@ def main():
     for x in no_link[:10]:
         print("  turn%-3s now=%s prev=%s" % (x["turn"], x["entities"], x["prev"]))
 
-    report = {"file": args.file, "turns": len(rows), "intra": intra,
-              "cross": cross, "similar_openings": sim,
+    report = {"file": args.file, "turns": len(rows), "markup": markup,
+              "intra": intra, "cross": cross, "similar_openings": sim,
               "scene_jumps": scene_jumps,
               "card_resets": resets, "no_link": no_link}
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, indent=1)
         print("report:", args.json_out)
-    bad = len(intra) + len(cross) + len(sim) + len(scene_jumps) + len(resets)
+    bad = len(markup) + len(intra) + len(cross) + len(sim) + len(scene_jumps) + len(resets)
     print("\nANALYZE:", "PASS" if bad == 0 else "FAIL(%d)" % bad)
     return 0 if bad == 0 else 1
 

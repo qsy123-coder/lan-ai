@@ -183,8 +183,15 @@ function splitSug(text) {
   src = src.replace(SUG_RE_G, "");
   src = src.replace(SUG_STRAY_RE, "").replace(LUG_STRAY_RE, "");
 
-  // 5) 收尾
-  const body = src.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+  // 5) 收尾：模型会滥用 `词` / **加粗**，前端按纯文本渲染，统一去掉；
+  //    单个 *动作* 保留（剧本格式）。
+  const body = String(src)
+    .replace(/`+/g, "")
+    .replace(/\*\*+/g, "")
+    .replace(/__/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
   return { text: body, sug: sug.slice(0, 6) };
 }
 

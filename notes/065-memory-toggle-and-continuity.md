@@ -324,7 +324,53 @@ COMPLETE t=49.1s len=6220 rounds=8 partial=False stoppedBy=None
 - 前端正则测试：带引号闭合/未闭合都删，合法 `<sug>建议一|建议二|建议三</sug>` 保留；
 - `unittest 127 tests OK`（新增 `test_sug` 5 例）。
 
-## 12. 回滚
+## 12. 前端出现引擎续写指令（2026-12-04）
+
+现象：会话 `7fd5a9a7` 的前端把
+`继续。从上一段的最后一个字直接往下写，不要重复已有内容……`
+当成用户消息显示出来，出现多次。
+
+根因：
+
+- 多轮续写每一轮都会向同一个上游 chat 发一次 `/api/chat`，第二轮起
+  `content` 的用户正文就是 `CONTINUE_PROMPT`；
+- 上游存档按「每轮一对 user/assistant」保存；
+- `/site/history` 只剥了记忆前缀/格式后缀，**没删**这条正文就是
+  `CONTINUE_PROMPT` 的内部 user 消息；
+- 前端把它当普通用户消息渲染，还写进 localStorage。
+
+修复：
+
+- 引擎 `clean_archive_messages()`：回读存档时删掉 user 内容以
+  `继续。从上一段的最后一个字直接往下写` 开头的内部消息；删完留下连续
+  assistant，合并回一条完整回复；
+- 前端 `isEngineContinue()` / `cleanHistoryList()`：
+  - 加载本地 localStorage、`/api/history`、seeds 时都过滤并合并；
+  - 加载时若条数变化，回写 localStorage；
+  - 发送历史、上传会话前再过滤一次。
+
+验证（7fd5a9a7）：
+
+```
+/site/history → 5 条消息
+continue_hits = 0
+roles = 5
+字节 51,493 → 49,784
+```
+
+结构变成：
+
+```
+assistant 开场
+user      今天有点累，陪我待一会儿。
+assistant 第 1–4 轮合并
+user      继续            ← 用户手动发的，保留
+assistant 第 5–9 轮合并
+```
+
+`unittest 129 tests OK`（新增 archive clean 2 例）。
+
+## 13. 回滚
 
 ```bash
 cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py

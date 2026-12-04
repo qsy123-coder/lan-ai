@@ -1079,6 +1079,33 @@ def snapshot_sessions(card_id=None):
     return out
 
 
+ARCHIVE_CONTINUE_PREFIX = "继续。从上一段的最后一个字直接往下写"
+
+
+def clean_archive_messages(out):
+    """丢掉多轮续写的内部 user 消息，并把连续 assistant 合并成一条。
+
+    上游存档按「每轮一次 /api/chat」存成 user/assistant 对，多轮续写的
+    内部 user 就是 CONTINUE_PROMPT。回读时它不是用户说的话，必须删；
+    删掉后会留下连续 assistant，合并回前端原本的一条完整回复。
+    """
+    merged = []
+    for m in out or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = (m.get("content") or "").strip()
+        if not content:
+            continue
+        if role == "user" and content.startswith(ARCHIVE_CONTINUE_PREFIX):
+            continue
+        if merged and role == "assistant" and merged[-1].get("role") == "assistant":
+            merged[-1]["content"] = merged[-1]["content"] + "\n\n" + content
+        else:
+            merged.append({"role": role, "content": content})
+    return merged
+
+
 def fetch_chat_messages(cookie, chat_id):
     """从上游 chat.getMessages 拉完整存档，返回 ([{role, content}], err)。
 
@@ -1128,7 +1155,7 @@ def fetch_chat_messages(cookie, chat_id):
             out.append({"role": role, "content": content})
     # 历史回灌前先洗：user 消息里的【长期设定…】前缀、assistant 的拒答空壳
     # 都不能再回到模型面前（notes/065）。
-    return memlib.strip_engine_blocks(out), ""
+    return clean_archive_messages(memlib.strip_engine_blocks(out)), ""
 
 
 def site_sessions_of_card(st, card_id):

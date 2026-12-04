@@ -2405,25 +2405,12 @@ def run_site_chat(payload, emit, stop_event=None):
                              "message": "上游这一轮只回了拒答/复读，已重开会话重试仍未通过；"
                                         "请再点一次，或换一个模型/档位。"})
                 return
-            # 建议兜底放在结算前：这次短生成的扣费也能体现在 credit 里。
-            if not free and SUG_INSTR and not SUG_BLOCK_RE.search(final_text):
-                try:
-                    sug_items = suggest_followup(pool, st, name, final_text,
-                                                 stop_event=stop_event,
-                                                 card_id=card_id)
-                    if sug_items:
-                        final_text = _append_sug(final_text, sug_items)
-                except Exception as e:
-                    log("建议补全失败：%s" % str(e)[:120], "warn")
-            # 我的 API key 生成额外 3 条建议（可选），合并成 6 条（3 原 + 3 我）。
-            # 前端右栏开关关闭（ownSug=false）时不调，省 key 额度。
-            try:
-                own_items = ([] if payload.get("ownSug") is False
-                             else suggest_own_api(final_text, card_id))
-                if own_items:
-                    final_text = _merge_sug(final_text, own_items)
-            except Exception as e:
-                log("自建建议失败：%s" % str(e)[:120], "warn")
+            # 建议生成移到 complete 之后：主正文先交付、输入框立刻解锁，
+            # 不再让用户等 30-80 秒的额外建议调用（Pulse 实测建议兜底 27-82s）。
+            suggest_pending = (not free) and (
+                (SUG_INSTR and not SUG_BLOCK_RE.search(final_text))
+                or payload.get("ownSug") is not False)
+            main_text = final_text
             ok, credit2, acc_uid, err = get_me(pool[name]["cookie"])
             if ok:
                 a["credit"] = round(credit2, 2)
@@ -2459,7 +2446,8 @@ def run_site_chat(payload, emit, stop_event=None):
                               "userCredit": user_credit, "free": free,
                               "model": model, "rounds": rounds,
                               "partial": bool(res.get("partial")),
-                              "stoppedBy": res.get("stopped_by")})
+                              "stoppedBy": res.get("stopped_by"),
+                              "suggestPending": bool(suggest_pending)})
             # 用户已经拿到正文；摘要丢到后台，失败也不影响这次回复
             try:
                 if use_memory:
@@ -2478,6 +2466,24 @@ def run_site_chat(payload, emit, stop_event=None):
                                       stop_event=stop_event, free=free)
             except Exception as e:
                 log("记忆更新失败：%s" % str(e)[:160], "warn")
+            # 主正文已经 complete；建议慢慢补，补完再推 suggestion 事件。
+            if suggest_pending:
+                try:
+                    if not free and SUG_INSTR and not SUG_BLOCK_RE.search(main_text):
+                        sug_items = suggest_followup(pool, st, name, main_text,
+                                                     stop_event=stop_event,
+                                                     card_id=card_id)
+                        if sug_items:
+                            final_text = _append_sug(final_text, sug_items)
+                    own_items = ([] if payload.get("ownSug") is False
+                                 else suggest_own_api(final_text, card_id))
+                    if own_items:
+                        final_text = _merge_sug(final_text, own_items)
+                except Exception as e:
+                    log("建议延迟补全失败：%s" % str(e)[:120], "warn")
+                # 即使没有新建议也发一次，前端用来清掉「建议生成中…」。
+                emit("suggestion", {"text": final_text,
+                                    "account": name, "chatId": cid})
             return
         if res["status"] == "exhausted":
             if res.get("reason") == "internal":

@@ -90,6 +90,33 @@ class MetaLeakTest(unittest.TestCase):
         self.assertEqual(out[1]["content"], "正文。")
 
 
+class StreamFilterTest(unittest.TestCase):
+    """流式阶段压住元信息块（notes/070 §流式）。"""
+
+    @staticmethod
+    def _run(pieces):
+        f = s.MetaStreamFilter()
+        return "".join(f.feed(p) for p in pieces) + f.flush()
+
+    def test_block_split_across_pieces_never_emitted(self):
+        out = self._run(["她把脚", "探过来", "。\n<nsfw", "_sugar>\n- 展现",
+                         "她善于…", "\n</nsfw_sugar>", "\n\n她收回脚。"])
+        self.assertNotIn("nsfw", out)
+        self.assertTrue(out.startswith("她把脚探过来。"))
+        self.assertTrue(out.endswith("她收回脚。"))
+
+    def test_unclosed_block_dropped_at_flush(self):
+        out = self._run(["正文<nsfw_sugar>", "- 只有元信息"])
+        self.assertEqual(out, "正文")
+
+    def test_plain_less_than_kept(self):
+        self.assertEqual(self._run(["1 < 2"]), "1 < 2")
+
+    def test_sug_block_passes_through(self):
+        raw = "正文。<sug>a|b|c</sug>"
+        self.assertEqual(self._run([raw]), raw)
+
+
 class ArchiveCleanTest(unittest.TestCase):
     def test_drops_engine_continue_and_merges(self):
         cont = s.ARCHIVE_CONTINUE_PREFIX + "，不要重复。"

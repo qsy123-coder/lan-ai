@@ -1560,23 +1560,28 @@ export default function ChatClient({ card, initialSession }) {
           {showJump ? (
             <button
               type="button"
+              className="press"
               onClick={jumpToPrevUser}
               title="跳到最近一条我的输入"
               style={{
                 position: "absolute",
-                right: 18,
-                bottom: 92,
+                right: 16,
+                top: 68,
                 zIndex: 20,
-                padding: "8px 13px",
+                padding: "7px 12px",
                 borderRadius: 999,
-                border: "1px solid rgba(32,41,41,0.16)",
-                background: "rgba(255,255,255,0.94)",
-                color: "var(--ink)",
-                boxShadow: "0 4px 16px rgba(0,0,0,0.14)",
+                border: "1px solid rgba(255,255,255,0.22)",
+                background: "rgba(20,24,24,0.38)",
+                color: "#fff",
+                boxShadow: "0 8px 26px rgba(0,0,0,0.18)",
                 cursor: "pointer",
-                fontSize: 13,
+                fontSize: 12.5,
                 lineHeight: 1.2,
-                backdropFilter: "blur(8px)",
+                textShadow: "0 1px 2px rgba(0,0,0,0.25)",
+                backdropFilter: "blur(16px) saturate(160%)",
+                WebkitBackdropFilter: "blur(16px) saturate(160%)",
+                opacity: 0.9,
+                transition: "opacity 160ms ease, background 160ms ease",
               }}
             >
               ↑ 我的上一条

@@ -1407,64 +1407,57 @@ export default function ChatClient({ card, initialSession }) {
             </div>
           ) : null}
 
-          {/* 上一条/下一条我的消息：独立占位行，不覆盖消息文字 */}
+          {/* 上一条/下一条我的消息：独立行，不覆盖消息；无背景、无白色卡片 */}
           <div
             style={{
               flex: "none",
-              height: 32,
+              height: showJump ? 32 : 0,
+              overflow: "hidden",
               display: "flex",
               alignItems: "center",
               justifyContent: "flex-end",
-              padding: "0 16px",
+              padding: showJump ? "0 16px" : "0",
               visibility: showJump ? "visible" : "hidden",
               opacity: showJump ? 1 : 0,
               pointerEvents: showJump ? "auto" : "none",
-              transition: "opacity 160ms ease",
+              transition: "height 160ms ease, opacity 160ms ease, padding 160ms ease",
             }}
           >
-            <div
-              style={{
-                display: "flex",
-                gap: 2,
-                padding: 3,
-                borderRadius: 999,
-                border: "1px solid rgba(255,255,255,0.22)",
-                background: "rgba(20,24,24,0.38)",
-                boxShadow: "0 8px 26px rgba(0,0,0,0.18)",
-                backdropFilter: "blur(16px) saturate(160%)",
-                WebkitBackdropFilter: "blur(16px) saturate(160%)",
-              }}
-            >
+            <div style={{ display: "flex", gap: 12 }}>
               <button
                 type="button"
+                className="press"
                 onClick={() => jumpToUser(-1)}
                 title="上一条我的消息"
                 style={{
                   border: 0,
                   background: "transparent",
-                  color: "#fff",
-                  padding: "5px 10px",
-                  borderRadius: 999,
+                  color: "var(--ink)",
+                  opacity: 0.72,
+                  padding: "4px 2px",
                   fontSize: 12,
                   cursor: "pointer",
                   lineHeight: 1.2,
+                  fontWeight: 500,
                 }}
               >
                 ↑ 上一条
               </button>
               <button
                 type="button"
+                className="press"
                 onClick={() => jumpToUser(1)}
                 title="下一条我的消息"
                 style={{
                   border: 0,
                   background: "transparent",
-                  color: "#fff",
-                  padding: "5px 10px",
-                  borderRadius: 999,
+                  color: "var(--ink)",
+                  opacity: 0.72,
+                  padding: "4px 2px",
                   fontSize: 12,
                   cursor: "pointer",
                   lineHeight: 1.2,
+                  fontWeight: 500,
                 }}
               >
                 ↓ 下一条
@@ -1582,7 +1575,12 @@ export default function ChatClient({ card, initialSession }) {
           <div className="custom-sug">
             {customSug.map((txt, i) => (
               <span className="csug-item" key={txt}>
-                <button className="sug-chip press" onClick={() => send(txt)} disabled={busy}>
+                <button
+                  className="sug-chip press"
+                  onClick={() => send(txt)}
+                  disabled={busy}
+                  style={{ background: "transparent" }}
+                >
                   {txt}
                 </button>
                 <button

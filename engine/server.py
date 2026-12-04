@@ -825,6 +825,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
                       ensure_ascii=False).encode("utf-8", "replace")
 
     text_parts = []
+    mf = MetaStreamFilter()
     suggest = []
     classification = None
     done = False
@@ -872,7 +873,10 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
                 # 不做 per-piece 清洗：emoji 的代理对可能被拆在两个 token 里，
                 # 单片 replace 会把合法对也打成 "?"。lone surrogate 由 _emit 用 ensure_ascii 转义兜底。
                 text_parts.append(piece)
-                emit("delta", {"text": _clean_markup(_sanitize_user_names(piece))})
+                # 流式阶段就把元信息块压住，避免「生成时看到 <nsfw_sugar>，complete 后才消失」。
+                vis = mf.feed(piece)
+                if vis:
+                    emit("delta", {"text": _clean_markup(_sanitize_user_names(vis))})
             if t in ("complete", "done", "finish") or obj.get("finishReason"):
                 if t == "complete":
                     d = obj.get("data") or {}
@@ -884,6 +888,11 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
                 break
     except Exception as e:
         log("stream error: %s" % str(e)[:120], "warn")
+
+    # 流结束：把压住的最后一段正文放出去（未闭合的元信息块在 flush 里丢弃）
+    tail_vis = mf.flush()
+    if tail_vis:
+        emit("delta", {"text": _clean_markup(_sanitize_user_names(tail_vis))})
 
     text = _append_sug("".join(text_parts), suggest)
     text = _strip_system_reminder(text)
@@ -1555,6 +1564,46 @@ def _extract_labeled_sug(text):
     tail = t[best[-1].end():].lstrip()
     body = (head + "\n\n" + tail).strip() if head and tail else (head or tail)
     return body, best_items[:3]
+
+
+class MetaStreamFilter:
+    """流式过滤：把 <nsfw_sugar>/<sup>/<plan> 等块挡在 delta 事件之外。
+
+    前端 splitSug 只在整段文本上做清洗，而流式是逐 token 显示；等整段闭合再删
+    会出现「生成时看到标签，complete 后才消失」。这里在引擎侧先压住：
+    块内 token 不 emit，闭合后整块丢弃，块后的正文继续发送。
+    """
+
+    def __init__(self):
+        self.buf = ""
+
+    def feed(self, piece):
+        self.buf += piece or ""
+        # 已闭合的元信息块直接删（可能一次到达多个）
+        self.buf = META_BLOCK_RE.sub("", self.buf)
+        # 未闭合的元信息开标签：从它开始全部压住，等闭合或流结束
+        m = META_OPEN_RE.search(self.buf)
+        if m:
+            out = self.buf[:m.start()]
+            self.buf = self.buf[m.start():]
+            return out
+        # 末尾是标签碎片（"<nsfw_su" / "<"）：先压住，等下一片补全
+        idx = self.buf.rfind("<")
+        if idx >= 0 and self.buf.find(">", idx) < 0:
+            out = self.buf[:idx]
+            self.buf = self.buf[idx:]
+            return out
+        out, self.buf = self.buf, ""
+        return out
+
+    def flush(self):
+        """流结束：未闭合的元信息块整段丢弃，残余半截标签也丢弃。"""
+        m = META_OPEN_RE.search(self.buf)
+        if m:
+            self.buf = self.buf[:m.start()]
+        out = META_PARTIAL_OPEN_RE.sub("", self.buf)
+        self.buf = ""
+        return out
 
 
 # 建议回复（每轮末尾的三条快捷句）：

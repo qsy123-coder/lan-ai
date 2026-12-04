@@ -200,8 +200,8 @@ function stripMetaBlocks(src) {
   // 只剩开标签（被 maxTokens 截断）：从它砍到结尾，后面不再可能是正文
   if (m && m.index != null) s = s.slice(0, m.index);
   s = s.replace(META_TAG_RE_G, "");
-  // 流式被截断的半截开标签
-  return s.replace(/<[A-Za-z][A-Za-z0-9_]*[ \t]*$/, "").trim();
+  // 流式被截断的半截开标签（含只有一个 "<" 的瞬间）
+  return s.replace(/(?:<[A-Za-z][A-Za-z0-9_]*[ \t]*|<)$/, "").trim();
 }
 
 // 「建议一：…」行 → 建议项。块可能出现在正文中间（实测 card 2522404：写一段、

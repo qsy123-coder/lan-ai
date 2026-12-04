@@ -53,6 +53,17 @@
   `建议一：……` / `建议二：……` / `建议三：……` 三行，并声明旧格式作废。
   这样即使上游继续清洗标签，模型拿到的仍是完整指令。
 
+### 流式阶段（`MetaStreamFilter`）
+
+`splitSug` 只在整段文本上清洗，流式是逐 token 显示：模型先吐 `<nsfw_sugar>`，
+前端在 complete 之前就已经把它画出来了，看起来像“输出时还在、完成后才消失”。
+
+- 引擎新增 `MetaStreamFilter`：`feed(piece)` 把未闭合的元信息块整段压住，
+  闭合后丢弃，块之后的正文继续 `emit("delta")`；`flush()` 在流结束时丢弃未闭合块。
+- 标签会被拆在多个 token 里（`<nsfw` + `_sugar>`），所以过滤器对末尾的 `<…` 碎片
+  先缓存不发送，等下一片补全再判定。
+- 前端 `stripMetaBlocks` 允许流式截断到只有一个 `<` 的瞬间。
+
 ### 快照回放（`/site/history`）
 
 - `sanitize_snapshot_messages()`：读/写快照时先清洗——user 消息走

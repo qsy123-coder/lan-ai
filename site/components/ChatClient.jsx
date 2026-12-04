@@ -874,6 +874,7 @@ export default function ChatClient({ card, initialSession }) {
       const ctl = new AbortController();
       abort.current = ctl;
       let finished = false;
+      let assistantId = null;   // complete 后建议事件按 id 回填这条消息
       // 新一轮：清空揭示缓冲
       accRef.current = "";
       shownRef.current = 0;
@@ -947,13 +948,18 @@ export default function ChatClient({ card, initialSession }) {
               loadPool();
               return;
             }
+            assistantId = uid();
             const list = [
               ...nextMsgs,
-              { id: uid(), role: "assistant", content: final, ts: Date.now() },
+              { id: assistantId, role: "assistant", content: final, ts: Date.now() },
             ];
             setMsgs(list);
             setStreaming("");
             save(list, final.slice(0, 42));
+            // 主正文已交付：立刻解锁输入框，不再等后面的建议兜底（27-82s）。
+            busyRef.current = false;
+            setBusy(false);
+            taRef.current?.focus();
             // 摘要在后台线程生成，complete 之后引擎不会再推 memory 事件；
             // 4s / 15s 各拉一次，长摘要也能在面板里出现（PRD §5.3）。
             setTimeout(() => { loadMemory(); }, 4000);
@@ -964,14 +970,28 @@ export default function ChatClient({ card, initialSession }) {
               d.partial && Number(d.rounds) > 1
                 ? ` · 续写未完成（${d.stoppedBy || "中断"}）`
                 : "";
+            const sugg = d.suggestPending ? " · 建议生成中…" : "";
             setNote(
               d.free
                 ? `完成 · 无限模型零扣费${mine}${part}`
                 : d.credit != null
-                  ? `完成 · ${d.account} · 余额 ${Number(d.credit).toFixed(2)}${mine}${part}`
-                  : `完成${mine}${part}`
+                  ? `完成 · ${d.account} · 余额 ${Number(d.credit).toFixed(2)}${mine}${part}${sugg}`
+                  : `完成${mine}${part}${sugg}`
             );
             loadPool();
+          } else if (ev === "suggestion") {
+            // 建议在 complete 之后才回来；按消息 id 回填，用户此时已经可以发下一句。
+            const newText = d.text || "";
+            if (assistantId && newText) {
+              setMsgs((cur) => {
+                const next = cur.map((m) =>
+                  m.id === assistantId ? { ...m, content: newText } : m
+                );
+                try { save(next, newText.slice(0, 42)); } catch {}
+                return next;
+              });
+              if (abort.current === ctl) setNote("完成 · 建议已补全");
+            }
           } else if (ev === "switch") {
             setNote(d.reason === "credit" ? "余额见底，切换到下一个账号" : `切换：${d.reason}`);
           } else if (ev === "end" && d.reason !== "stopped") {
@@ -983,22 +1003,32 @@ export default function ChatClient({ card, initialSession }) {
           }
         });
       } catch (e) {
-        if (e.name !== "AbortError") setNote(String(e.message || e));
-      } finally {
-        stopReveal();
-        if (!finished && accRef.current) {
-          const list = [
-            ...nextMsgs,
-            { id: uid(), role: "assistant", content: accRef.current, ts: Date.now() },
-          ];
-          setMsgs(list);
-          save(list, accRef.current.slice(0, 42));
+        if (e.name !== "AbortError" && abort.current === ctl) {
+          setNote(String(e.message || e));
         }
-        busyRef.current = false;
-        setBusy(false);
-        setStreaming("");
-        abort.current = null;
-        taRef.current?.focus();
+      } finally {
+        // 只有当前请求仍是活跃请求时才收尾。建议生成期间用户可能已经发了下一句，
+        // 这时旧请求的 finally 不能 stopReveal（会停掉新请求的逐字动画）、
+        // 不能清 busy、不能覆盖消息。
+        if (abort.current === ctl) {
+          stopReveal();
+          if (!finished && accRef.current) {
+            const list = [
+              ...nextMsgs,
+              { id: uid(), role: "assistant", content: accRef.current, ts: Date.now() },
+            ];
+            setMsgs(list);
+            save(list, accRef.current.slice(0, 42));
+          }
+          busyRef.current = false;
+          setBusy(false);
+          setStreaming("");
+          // 建议事件没回来（代理超时/关闭）时，别让「建议生成中…」挂死
+          setNote((n) =>
+            typeof n === "string" && n.includes("建议生成中") ? "完成" : n
+          );
+          abort.current = null;
+        }
       }
     },
     [input, busy, msgs, card.id, model, maxTokens, rounds, ownSug, memoryOn, save, loadMemory, kickReveal, stopReveal]

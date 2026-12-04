@@ -183,7 +183,33 @@ cd /opt/lan && DZMM_PROXY= /opt/lan/venv/bin/python scripts/test_memory_multitur
 - 单轮真实生成 PASS：`transport=0 switches=0`，71s / 1881 字；
 - `unittest 115 tests OK`（新增 `test_egress` 3 例）。
 
-## 8. 回滚
+## 8. Pulse 多轮续写只出一轮（2026-12-04）
+
+现象：Pulse 128K 选「续写 2 轮」，只写完一轮，光标停在末尾。
+
+三个原因：
+
+1. 选号只要求 `credit >= MIN_PREPAY`（3.2），第二轮预扣不够就
+   `upgrade_needed/credit`，`generate_long` 带着第一轮正文返回；
+2. 第一轮结束立刻发第二轮，上游偶发 `409 该对话正在生成中`；
+3. `run_site_chat` 对**两轮拼接后的整段**做 `duplicate_in_reply`，
+   轮间正常承接被判成复读，触发 reset，两轮一起丢掉。
+
+修复：
+
+- 多轮按 `MIN_PREPAY × rounds` 预留余额，优先选够 2 轮的号；
+- 轮间 `sleep 1.2s`，409/网络错误隔 2s 重试一次；
+- `generate_long` 返回 `last_text`，多轮只对最后一轮做重复/拒答检查；
+- `complete` 带 `rounds/partial/stoppedBy`，前端显示「续写 1/2」，
+  未完成时提示原因。
+
+验证：
+
+- `unittest 117 tests OK`（新增 `test_generate_long` 2 例）；
+- 真实 2 轮 Pulse 探针：`round` 事件 2 次、无 `站点回复异常`、无 reset，
+  最终正文 1165 字（两轮拼接）。
+
+## 9. 回滚
 
 ```bash
 cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py

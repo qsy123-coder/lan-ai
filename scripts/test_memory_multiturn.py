@@ -195,6 +195,8 @@ def classify(text, history):
         return "engine_leak"
     if USERNAME.search(text):
         return "username_leak"
+    if "`" in text or "**" in text:
+        return "markup"
     if duplicate_in_reply(text):
         return "dup"
     if similar_opening(text, history):

@@ -785,7 +785,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
                 # 不做 per-piece 清洗：emoji 的代理对可能被拆在两个 token 里，
                 # 单片 replace 会把合法对也打成 "?"。lone surrogate 由 _emit 用 ensure_ascii 转义兜底。
                 text_parts.append(piece)
-                emit("delta", {"text": _sanitize_user_names(piece)})
+                emit("delta", {"text": _clean_markup(_sanitize_user_names(piece))})
             if t in ("complete", "done", "finish") or obj.get("finishReason"):
                 if t == "complete":
                     d = obj.get("data") or {}
@@ -800,6 +800,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
 
     text = _append_sug("".join(text_parts), suggest)
     text = _strip_system_reminder(text)
+    text = _clean_markup(text)
     if classification:
         # 保留 upgradeReason：credit 才是真余额不足；trial/vip 是档位/会员限制，
         # 账号余额还在，换档位即可用，不能标 exhausted（notes/057）。
@@ -1330,9 +1331,11 @@ CONTINUATION_RULE = (
     "\n\n【接续铁律】上一段回复已经结束。本轮必须从它停下的位置继续，"
     "禁止复述、改写、总结或重新开始上一段；禁止输出「这部分我没法继续」之类的拒答、"
     "道歉或元叙述。正文只写角色此刻的反应与下一步。"
+    "不要使用反引号 `、不要用 ** 加粗或任何 markdown 标记。"
 )
 FORMAT_RULE = (
-    "\n\n【正文格式】简体中文；动作与心理用 *…*，对白用「…」；"
+    "\n\n【正文格式】简体中文；动作与心理用单个 *…*，对白用「…」；"
+    "不要使用反引号 `、不要用 ** 加粗或别的 markdown 标记；"
     "不要标题、编号、总结、分析或出戏说明。"
 )
 # 用户问事实（「只回答」「复述」）时，暂停剧情推进，先答问题。
@@ -1348,6 +1351,23 @@ USER_NAME_RE = re.compile(r"用户[A-Za-z0-9_-]{4,}")
 def _sanitize_user_names(text):
     """把模型误写进正文的账号显示名（用户xxxxx）替换成「你」。"""
     return USER_NAME_RE.sub("你", text or "")
+
+
+# 上游模型会滥用 markdown：`词`、**加粗**。前端按纯文本展示，反引号和星号
+# 会原样露出来。只去反引号和成对加粗，保留单个 *动作* 的剧本格式。
+BACKTICK_RE = re.compile(r"`+")
+BOLD_MARK_RE = re.compile(r"\*\*+|__(?=\S)")
+
+
+def _clean_markup(text):
+    t = text or ""
+    if not t:
+        return t
+    t = BACKTICK_RE.sub("", t)
+    t = BOLD_MARK_RE.sub("", t)
+    # 去掉 ** 后常留下双空格；收敛成单空格
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    return t
 
 
 def _append_sug(text, items):
@@ -1549,7 +1569,7 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
             if piece:
                 if i > 0:
                     text = (text.rstrip() + "\n\n" + piece).strip()
-                    emit("delta", {"text": "\n\n" + _sanitize_user_names(piece)})
+                    emit("delta", {"text": "\n\n" + _clean_markup(_sanitize_user_names(piece))})
                 else:
                     text = piece
             continue
@@ -2158,7 +2178,7 @@ def run_site_chat(payload, emit, stop_event=None):
                             "detail": "上游返回空正文"})
             continue
         if res["status"] == "ok":
-            final_text = _sanitize_user_names(res["text"])
+            final_text = _clean_markup(_sanitize_user_names(res["text"]))
             if free:
                 # 免费模型不产「动态接话建议」：它只吐卡片固定模板的「建议X/-/1.」行
                 # 或状态面板，抠出来跟当前剧情弱相关/不相关。这里只剥掉写进 <sug> 的

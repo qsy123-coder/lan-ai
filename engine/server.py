@@ -739,6 +739,7 @@ def build_body(chat_id, card_id, model, max_tokens, prompt, history=None, memory
     content += USER_NAME_RULE
     # 有历史才有「续写」可言；首轮只要格式，避免模型以为在接上一段。
     content += CONTINUATION_RULE if history else FORMAT_RULE
+    content += LOGIC_RULE
     # 把上一段用过的长句开头列出来，明确禁止复用（比直接重开会话温和）。
     penalty = memlib.repeat_penalty_text(history)
     if penalty:
@@ -1465,6 +1466,12 @@ FORMAT_RULE = (
     "\n\n【正文格式】简体中文；动作与心理用单个 *…*，对白用「…」；"
     "不要使用反引号 `、不要用 ** 加粗或别的 markdown 标记；"
     "不要标题、编号、总结、分析或出戏说明。"
+)
+# 用户直接问角色 / 上一段角色有没说完的话时，先接住再继续，避免问答反转。
+LOGIC_RULE = (
+    "\n\n【对话逻辑】用户直接问角色时，角色先正面回答，不要把问题原样丢回给用户再自答；"
+    "如果上一段角色有没说完的话或没回答的问题，本轮先把它接完，再处理用户的新问题；"
+    "不要凭空补写上一段没有发生的床戏、场景或人物状态。"
 )
 # 用户问事实（「只回答」「复述」）时，暂停剧情推进，先答问题。
 FACT_ANSWER_RE = re.compile(r"(只回答|暂停剧情|复述|只陈述)")
@@ -2842,11 +2849,13 @@ class Handler(BaseHTTPRequestHandler):
                                         "count": len(snap)})
             st = load_state()
             pool = load_pool()
-            # 同一会话会随换号产生多份上游存档，且各份长度不同；取最长的那份。
+            # 同一会话换号会产生多份上游 chat。不能只返回当前那一份：前面几十轮
+            # 会从页面上消失，看起来像“首句没有前文”（notes/068）。
+            # 按 site_chats/registered 的 at 升序拼接，跳过每份新 chat 自带的卡片开场。
             pairs = []
             reg = get_session(card_id, session_id) if session_id else None
             if reg and reg.get("account") and reg.get("chatId"):
-                pairs.append((reg["account"], reg["chatId"]))
+                pairs.append((int(_num(reg.get("at"))), reg["account"], reg["chatId"]))
             for key, ent in (st.get("site_chats") or {}).items():
                 parts = str(key).split(":")
                 if len(parts) < 4 or parts[0] != "site":
@@ -2860,45 +2869,57 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 cid = (ent or {}).get("chatId")
                 if cid:
-                    pairs.append((parts[1], cid))
+                    pairs.append((int(_num((ent or {}).get("at"))),
+                                  parts[1], cid))
             cands, seen = [], set()
-            for acct, chat_id in pairs:
-                if not acct or not chat_id or chat_id in seen:
+            for at, acct, chat_id in pairs:
+                if not acct or not chat_id:
                     continue
-                seen.add(chat_id)
-                cands.append((acct, chat_id))
+                key = (acct, chat_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                cands.append((at, acct, chat_id))
+            cands.sort(key=lambda x: (x[0], x[1], x[2]))
+            if len(cands) > 8:
+                cands = cands[-8:]
 
-            # 已绑定的「当前会话」优先：换号之前的旧存档都停在更早的轮次，
-            # 取最长反而可能把剧情退回去（notes/052）。
-            if reg and reg.get("account") in pool and reg.get("chatId"):
-                msgs, err = fetch_chat_messages(
-                    pool[reg["account"]]["cookie"], reg["chatId"])
-                if msgs:
-                    return self._json(200, {"messages": msgs, "account": reg["account"],
-                                            "chatId": reg["chatId"],
-                                            "count": len(msgs)})
-                log("读取当前会话存档失败 %s/%s：%s" % (
-                    reg["account"], str(reg["chatId"])[:8], err), "warn")
-
-            best = None
-            for i, (acct, chat_id) in enumerate(cands):
-                if i >= 24:   # 换号次数再多也够覆盖了
-                    break
+            merged = []
+            fetched = 0
+            last_acct = last_cid = None
+            for at, acct, chat_id in cands:
                 if acct not in pool:
                     continue
                 msgs, err = fetch_chat_messages(pool[acct]["cookie"], chat_id)
-                if msgs:
-                    log("存档候选 %s/%s：%d 条" % (acct, str(chat_id)[:8], len(msgs)))
-                    if best is None or len(msgs) > len(best[2]):
-                        best = (acct, chat_id, msgs)
-                    if len(msgs) >= 30:   # 够完整了，不再多打上游
-                        break
-                else:
-                    log("读取上游存档失败 %s/%s：%s" % (acct, str(chat_id)[:8], err), "warn")
-            if best:
-                acct, chat_id, msgs = best
-                return self._json(200, {"messages": msgs, "account": acct,
-                                        "chatId": chat_id, "count": len(msgs)})
+                if not msgs:
+                    log("读取上游存档失败 %s/%s：%s" % (
+                        acct, str(chat_id)[:8], err), "warn")
+                    continue
+                fetched += 1
+                is_first_chat = (fetched == 1)
+                last_acct, last_cid = acct, chat_id
+                log("存档拼接 %s/%s：%d 条" % (acct, str(chat_id)[:8], len(msgs)))
+                for j, m in enumerate(msgs):
+                    role = m.get("role")
+                    c = (m.get("content") or "").strip()
+                    if role not in ("user", "assistant") or not c:
+                        continue
+                    # 只有后续 chat 的第一条 assistant 是重复的卡片开场；
+                    # 第一份 chat 的开场必须保留。
+                    if (not is_first_chat and j == 0 and role == "assistant"):
+                        continue
+                    if merged and merged[-1]["role"] == role == "assistant":
+                        merged[-1]["content"] += "\n\n" + c
+                    elif merged and merged[-1]["role"] == role == "user" \
+                            and merged[-1]["content"] == c:
+                        continue
+                    else:
+                        merged.append({"role": role, "content": c})
+            if merged:
+                return self._json(200, {"messages": merged,
+                                        "account": last_acct, "chatId": last_cid,
+                                        "count": len(merged), "merged": True,
+                                        "chats": fetched})
             return self._json(404, {"error": "no archived messages",
                                     "cardId": card_id, "sessionId": session_id})
         if path == "/site/pool":

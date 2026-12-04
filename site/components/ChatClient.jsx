@@ -108,6 +108,16 @@ const SUG_STRAY_RE = /<\/?sug>/gi;
 const LUG_RE_G = /<lug>([\s\S]*?)<\/lug>/gi;
 const LUG_STRAY_RE = /<\/?lug>/gi;
 
+// 模型会把建议块写坏成 `"sug>...` / `'sug>...` / 裸 `sug>...`，还可能不闭合。
+// 这些不是合法 <sug> 块，必须整段删掉，不能留进正文。
+function stripBadSug(src) {
+  let s = String(src || "");
+  s = s.replace(/(["'“”‘’]\s*)sug\s*>[\s\S]*?(?:<\/\s*sug\s*>["'“”‘’]?|$)/gi, "");
+  s = s.replace(/(^|[\s。！？!?…—])(sug\s*>[\s\S]*?(?:<\/\s*sug\s*>["'“”‘’]?|$))/gi,
+    (_m, lead) => lead);
+  return s;
+}
+
 // 只砍「最后一个 <\/sug> 之后」残留的未闭合块，
 // 不能直接 /<sug>[\s\S]*$/ —— 那会把后面的正文全吐掉。
 function stripOpenSug(src) {
@@ -154,11 +164,16 @@ function stripStatusBlocks(src) {
 function splitSug(text) {
   let src = text || "";
   if (!src) return { text: "", sug: [] };
+  // 0) 写坏的 `"sug>` / 裸 `sug>` 块整段删（闭合/未闭合都删）
+  src = stripBadSug(src);
 
   // 1) 收集所有 <sug> 块里的选项（去重、保序）
   const sug = [];
   for (const m of src.matchAll(SUG_RE_G)) {
-    for (const part of m[1].split("|")) {
+    const raw = m[1] || "";
+    // 没有 | 且很长的是「她可能会…」剧情规划，不是三条建议，直接丢弃
+    if (!raw.includes("|") && raw.trim().length > 80) continue;
+    for (const part of raw.split("|")) {
       // 模型偶发在块内再嵌一层 <sug>/<lug> 标签（本该用 | 分隔），先剥掉，
       // 否则会以字面 "<sug>xxx" 漏进卡片。
       const v = part

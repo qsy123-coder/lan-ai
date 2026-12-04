@@ -887,6 +887,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
     text = _append_sug("".join(text_parts), suggest)
     text = _strip_system_reminder(text)
     text = _clean_markup(text)
+    text = _strip_bad_sug(text)
     if classification:
         # 保留 upgradeReason：credit 才是真余额不足；trial/vip 是档位/会员限制，
         # 账号余额还在，换档位即可用，不能标 exhausted（notes/057）。
@@ -1121,7 +1122,7 @@ def fetch_chat_messages(cookie, chat_id):
         content = m.get("content")
         if role not in ("user", "assistant") or not isinstance(content, str):
             continue
-        content = re.sub(r"<sug>.*?</sug>", "", content, flags=re.S).strip()
+        content = _strip_sug(content)
         content = _strip_system_reminder(content).strip()
         if content:
             out.append({"role": role, "content": content})
@@ -1353,6 +1354,16 @@ MULTI_FALLBACK_MODEL = os.environ.get("MULTI_FALLBACK_MODEL", "x-apex-surge-0505
 
 SUG_BLOCK_RE = re.compile(r"<sug>[\s\S]*?</sug>", re.I)
 SUG_STRAY_RE = re.compile(r"</?sug>", re.I)
+# 模型会把建议块写坏：`"sug>...` / `'sug>...` / 裸 `sug>...`，还可能不闭合。
+# 这些块不能留进正文，也不能当建议卡片。
+BAD_SUG_RE = re.compile(
+    r"(?<!<)(?<!/)(?:[\"'“”‘’]\s*)?sug\s*>[\s\S]*?"
+    r"(?:</\s*sug\s*>[\"'“”‘’]?|$)", re.I)
+
+
+def _strip_bad_sug(text):
+    """只剥写坏的 sug 块，保留合法的 <sug>a|b|c</sug> 给前端解析。"""
+    return BAD_SUG_RE.sub("", text or "").strip()
 
 # 卡片状态面（<StatusBlocks><details><summary>…）：与正文无关，喂给建议/摘要模型
 # 会原样复读，先把它们剥掉再取上下文尾。
@@ -1382,7 +1393,8 @@ def _strip_sug(text):
     于是每一轮都再产一个 sug 块；累积正文里就出现多个 sug，
     前端删块后仍会露裸标签，正文也显得重复。首轮输出保持原样给前端解析。
     """
-    t = SUG_BLOCK_RE.sub("", text or "")
+    t = _strip_bad_sug(text)
+    t = SUG_BLOCK_RE.sub("", t)
     return SUG_STRAY_RE.sub("", t).strip()
 
 

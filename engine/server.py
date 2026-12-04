@@ -253,7 +253,8 @@ EGRESS_MAX_TRY = max(1, int(os.environ.get("EGRESS_MAX_TRY", "4")))
 EGRESS_HEALTH_TIMEOUT = float(os.environ.get("EGRESS_HEALTH_TIMEOUT", "4"))
 EGRESS_BAD_TTL = int(os.environ.get("EGRESS_BAD_TTL", "600"))
 EGRESS_PREFERRED = [x.strip() for x in os.environ.get(
-    "EGRESS_PREFERRED", "KR-N-1,US-N-1,SG-N-1,JP-N-1,HK-N-1").split(",") if x.strip()]
+    "EGRESS_PREFERRED",
+    "自动选择,主代理,KR-N-1,US-N-1,SG-N-1,JP-N-1,HK-N-1").split(",") if x.strip()]
 EGRESS_BAD = {}
 EGRESS_LOCK = threading.Lock()
 # None=用 PROXY；""=临时直连（mihomo API 都不可达时兜底）

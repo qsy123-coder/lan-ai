@@ -290,7 +290,41 @@ COMPLETE t=49.1s len=6220 rounds=8 partial=False stoppedBy=None
 
 `unittest 122 tests OK`（新增 fallback 1 例）。
 
-## 11. 回滚
+## 11. 写坏的 `"sug>` 元建议块泄漏（2026-12-04）
+
+会话 `7fd5a9a7` 的 9 条 assistant 回复末尾全部带：
+
+```
+"sug>她现在应该开始觉得脚底出汗了…… </sug>"
+```
+
+问题：
+
+- 开头是 `"sug>`（少 `<`、多引号），最后一条甚至没有 `</sug>`；
+- 内容是 200–400 字的「她可能会…」剧情规划，不是三条建议；
+- 引擎 `SUG_BLOCK_RE = <sug>…</sug>` 和前端 `SUG_RE_G` 都只认合法标签，
+  所以完全没剥掉；
+- 这些块被存进上游存档、又回灌给模型，模型照着自己的规划演，
+  形成「写规划→执行规划→再写规划」的循环，9 轮足部挑逗原地踏步。
+
+修复：
+
+- 引擎新增 `BAD_SUG_RE` / `_strip_bad_sug`：
+  匹配 `"sug>` / `'sug>` / 裸 `sug>`，闭合或未闭合都剥，尾引号一起剥；
+  不碰合法 `<sug>`；
+- `generate` 的 complete 正文先 `_strip_bad_sug`，保留合法 `<sug>` 给前端；
+- `/site/history` 的 `fetch_chat_messages` 改用 `_strip_sug`（合法+写坏都删）；
+- 前端 `splitSug` 新增 `stripBadSug`，同步处理 `"sug>`/裸 `sug>`；
+- 合法 `<sug>` 块若没有 `|` 且超过 80 字，视为剧情规划，不生成建议卡片。
+
+验证：
+
+- 真实会话：`/site/history` 从 55,646 字节降到 51,493，`grep 'sug>'` = 0；
+- 逐条：msg 2 剥 179 字、msg 4 剥 166 字、msg 18 剥 158 字，正文保留；
+- 前端正则测试：带引号闭合/未闭合都删，合法 `<sug>建议一|建议二|建议三</sug>` 保留；
+- `unittest 127 tests OK`（新增 `test_sug` 5 例）。
+
+## 12. 回滚
 
 ```bash
 cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py

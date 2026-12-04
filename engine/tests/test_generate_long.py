@@ -37,6 +37,25 @@ class GenerateLongTest(unittest.TestCase):
         self.assertTrue(out["partial"])
         self.assertEqual(out.get("stopped_by"), "exhausted")
 
+    def test_credit_falls_back_to_cheaper_model(self):
+        calls = []
+
+        def fake(*a, **k):
+            calls.append(a[3])
+            if a[3] == "x-apex-pulse-0731-128k":
+                return {"status": "exhausted", "reason": "upgrade_needed",
+                        "upgradeReason": "credit"}
+            return {"status": "ok", "text": "降级补完的正文"}
+
+        s.generate = fake
+        out = s.generate_long("c", "chat", 1, "x-apex-pulse-0731-128k", 1000,
+                              "开场", lambda *a, **k: None, rounds=1,
+                              stop_event=threading.Event())
+        self.assertEqual(out["status"], "ok")
+        self.assertIn("降级补完", out["text"])
+        self.assertEqual(out.get("fallback_model"), s.MULTI_FALLBACK_MODEL)
+        self.assertIn(s.MULTI_FALLBACK_MODEL, calls)
+
     def test_409_retried_and_both_rounds_kept(self):
         calls = []
 

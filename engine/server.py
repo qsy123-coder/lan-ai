@@ -1347,6 +1347,9 @@ CONTINUE_PROMPT = (
     "继续。从上一段的最后一个字直接往下写，不要重复已有内容，不要复述、不要总结、"
     "不要重新开头，保持同样的视角、人称与语气。"
 )
+# Pulse 128K 8 轮实测每轮约 12 分，95 分号第 8 轮也会 credit 不足。
+# 某轮 upgrade_needed/credit 时用更便宜的 32K 模型补这一轮，保证设定轮数走完。
+MULTI_FALLBACK_MODEL = os.environ.get("MULTI_FALLBACK_MODEL", "x-apex-surge-0505")
 
 SUG_BLOCK_RE = re.compile(r"<sug>[\s\S]*?</sug>", re.I)
 SUG_STRAY_RE = re.compile(r"</?sug>", re.I)
@@ -1668,6 +1671,7 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
     """
     text = ""
     last_text = ""
+    fallback_used = False
     hist = list(history or [])
     stop = stop_event if stop_event is not None else STOP
     for i in range(max(1, int(rounds))):
@@ -1712,6 +1716,28 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                 continue
             break
 
+        # Pulse 每轮约 12 分，95 分号也会在第 8 轮 credit 不足。
+        # 这一轮改用便宜的 32K 档补上，保证 8 轮走完。
+        if (res.get("status") == "exhausted"
+                and (res.get("upgradeReason") == "credit"
+                     or res.get("reason") == "upgrade_needed")
+                and MULTI_FALLBACK_MODEL and MULTI_FALLBACK_MODEL != model):
+            log("round %d 余额/档位不足（%s），尝试降级模型 %s"
+                % (i + 1, res.get("upgradeReason") or res.get("reason"),
+                   MULTI_FALLBACK_MODEL), "warn")
+            try:
+                fb = generate(cookie, chat_id, card_id, MULTI_FALLBACK_MODEL,
+                              clamp_tokens(max_tokens, model_ctx(MULTI_FALLBACK_MODEL)),
+                              this_prompt, emit, history=this_hist, memory=memory,
+                              stop_event=stop_event,
+                              recent_text=recent_text if i == 0 else None,
+                              fresh_chat=fresh_chat if i == 0 else False)
+            except Exception as e:
+                fb = {"status": "error", "error": repr(e)[:200]}
+            if fb.get("status") == "ok":
+                res = fb
+                fallback_used = True
+
         if res.get("status") == "ok":
             piece = _sanitize_user_names((res.get("text") or "").strip())
             if not piece:
@@ -1743,10 +1769,12 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                     "partial": True, "stopped_by": res.get("status"),
                     "stopped_reason": (res.get("upgradeReason")
                                        or res.get("reason") or res.get("error")),
-                    "last_text": last_text}
+                    "last_text": last_text,
+                    "fallback_model": MULTI_FALLBACK_MODEL if fallback_used else None}
         return res
     return {"status": "ok", "text": text, "done": True, "rounds": rounds,
-            "last_text": last_text}
+            "last_text": last_text,
+            "fallback_model": MULTI_FALLBACK_MODEL if fallback_used else None}
 
 
 def fetch_chat_count(cookie, chat_id):
@@ -2454,6 +2482,7 @@ def run_site_chat(payload, emit, stop_event=None):
                               "partial": bool(res.get("partial")),
                               "stoppedBy": res.get("stopped_by"),
                               "stoppedReason": res.get("stopped_reason"),
+                              "fallbackModel": res.get("fallback_model"),
                               "suggestPending": bool(suggest_pending)})
             # 用户已经拿到正文；摘要丢到后台，失败也不影响这次回复
             try:

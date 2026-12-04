@@ -739,6 +739,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/nav-no-white-bg` | 去掉导航白色/毛玻璃背景与边框：改成透明箭头文字；隐藏时行高收为 0，不留白色空带（notes/066） | 已上线 |
 | 2026-12-04 | `feat/nav-autohide` | 导航只在上下滑动时出现，滚动停止/导航完成后 1.2s 渐隐；行固定 32px 透明不跳布局；自定义建议 chip 也去底色（notes/066） | 已上线 |
 | 2026-12-04 | `fix/nav-bg-match` | 导航行与自定义建议行背景改为 `var(--ch-bg)`（与消息区同色），去掉残留的 `--ch-surface` 白色条；导航按钮单独渐隐（notes/066） | 已上线 |
+| 2026-12-04 | `chore/remove-custom-sug` | 删除底部自定义建议卡片整块（CKEY/state/effects/add-del/JSX/背景），`.msgs` 直接接 composer（notes/067） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

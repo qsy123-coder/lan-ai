@@ -191,8 +191,8 @@ const META_BLOCK_RE_G = new RegExp(`<(${META_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s
 const META_OPEN_RE = new RegExp(`<(${META_TAGS})\\b[^>]*>`, "i");
 const META_TAG_RE_G = new RegExp(`<\\/?(${META_TAGS})\\b[^>]*>`, "gi");
 const SUP_TAG_RE_G = /<\/?(?:sup|suggestions?)\b[^>]*>/gi;
-const LABELED_LINE_RE = /^[ \t]*(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：][ \t]*(.*)$/gm;
-const PIPE_ITEM_LABEL_RE = /^[ \t]*(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：][ \t]*/;
+const LABELED_LINE_RE = /^[ \t]*(?:[0-9]{1,2}[.、)）][ \t]*)?(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：、][ \t]*(.*)$/gm;
+const PIPE_ITEM_LABEL_RE = /^[ \t]*(?:[0-9]{1,2}[.、)）][ \t]*)?(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：、][ \t]*/;
 
 function stripMetaBlocks(src) {
   let s = String(src || "").replace(META_BLOCK_RE_G, "");

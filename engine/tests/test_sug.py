@@ -30,6 +30,66 @@ class BadSugTest(unittest.TestCase):
         self.assertEqual(s._strip_sug(raw), "正文。")
 
 
+class MetaLeakTest(unittest.TestCase):
+    """元信息块泄漏（notes/070）。"""
+
+    def test_nsfw_sugar_block_removed(self):
+        raw = ("<nsfw_sugar>\n- 展现她善于用迂回方式表达真实想法的特点\n"
+               "- 通过环境噪音营造安全感，降低她的警惕性\n</nsfw_sugar>\n\n她抬眼看你。")
+        self.assertEqual(s._strip_meta_blocks(raw), "她抬眼看你。")
+
+    def test_unclosed_meta_block_truncated(self):
+        raw = "她抬眼看你。\n<nsfw_sugar>\n- 增加更多细节来暗示她的身体反应"
+        self.assertEqual(s._strip_meta_blocks(raw), "她抬眼看你。")
+
+    def test_labeled_suggestions_extracted(self):
+        raw = ("她抬眼看你。\n建议一：延续当前的暧昧氛围\n"
+               "建议二：引入新的话题转移她的注意力\n"
+               "建议三：创造一个让她不得不放松警惕的机会")
+        body, items = s._extract_labeled_sug(raw)
+        self.assertEqual(body, "她抬眼看你。")
+        self.assertEqual(items, ["延续当前的暧昧氛围",
+                                 "引入新的话题转移她的注意力",
+                                 "创造一个让她不得不放松警惕的机会"])
+
+    def test_sup_tagged_suggestions_extracted(self):
+        raw = "她抬眼看你。\n<sup>建议一：A|建议二：B|建议三：C</sup>"
+        body, items = s._extract_labeled_sug(raw)
+        self.assertEqual(body, "她抬眼看你。")
+        self.assertEqual(items, ["A", "B", "C"])
+
+    def test_markdown_mid_message_block_removed_keeps_body(self):
+        raw = ("她把脚探过来。\n\n**建议一**: 延续氛围\n\n"
+               "**建议二**: 推进亲密\n\n**建议三**: 转移话题\n\n她收回脚，轻轻踩住你。")
+        body, items = s._extract_labeled_sug(raw)
+        self.assertEqual(items, ["延续氛围", "推进亲密", "转移话题"])
+        self.assertEqual(body, "她把脚探过来。\n\n她收回脚，轻轻踩住你。")
+
+    def test_native_sug_block_not_treated_as_labeled(self):
+        raw = "正文。<sug>甲|乙|丙</sug>"
+        body, items = s._extract_labeled_sug(raw)
+        self.assertEqual(body, raw)
+        self.assertEqual(items, [])
+
+    def test_strip_sug_removes_meta_and_labeled(self):
+        raw = ("正文。\n建议一：A\n建议二：B\n建议三：C\n"
+               "<nsfw_sugar>\n- x\n</nsfw_sugar>")
+        self.assertEqual(s._strip_sug(raw), "正文。")
+
+    def test_snapshot_messages_sanitized(self):
+        msgs = [
+            {"role": "user", "content": "【长期设定·最高优先级】规则\n\n继续"},
+            {"role": "assistant",
+             "content": "<nsfw_sugar>\n- x\n</nsfw_sugar>\n正文。\n"
+                        "建议一：A\n建议二：B\n建议三：C"},
+            {"role": "assistant", "content": "<nsfw_sugar>\n- 只有元信息\n</nsfw_sugar>"},
+        ]
+        out = s.sanitize_snapshot_messages(msgs)
+        self.assertEqual([m["role"] for m in out], ["user", "assistant"])
+        self.assertEqual(out[0]["content"], "继续")
+        self.assertEqual(out[1]["content"], "正文。")
+
+
 class ArchiveCleanTest(unittest.TestCase):
     def test_drops_engine_continue_and_merges(self):
         cont = s.ARCHIVE_CONTINUE_PREFIX + "，不要重复。"

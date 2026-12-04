@@ -889,6 +889,10 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
     text = _strip_system_reminder(text)
     text = _clean_markup(text)
     text = _strip_bad_sug(text)
+    # 模型把建议写成正文行、或把系统提示/规划当正文吐出来（notes/070）：
+    # 建议抠成 plain_sug 交给上层转 <sug>，元信息块直接剥掉。
+    text, plain_sug = _extract_labeled_sug(text)
+    text = _strip_meta_blocks(text)
     if classification:
         # 保留 upgradeReason：credit 才是真余额不足；trial/vip 是档位/会员限制，
         # 账号余额还在，换档位即可用，不能标 exhausted（notes/057）。
@@ -896,7 +900,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
                 "upgradeReason": reason, "text": text}
     if not done and not text:
         return {"status": "error", "error": "空响应（无 token 且无 complete）"}
-    return {"status": "ok", "text": text, "done": done}
+    return {"status": "ok", "text": text, "done": done, "plain_sug": plain_sug}
 
 
 def mark_result(rec):
@@ -1048,6 +1052,32 @@ def save_snapshot(card_id, session_id, messages):
                   f, ensure_ascii=False)
     os.replace(tmp, p)
     return p
+
+
+def sanitize_snapshot_messages(messages):
+    """快照（手机 localStorage 上传）回放前的清洗。
+
+    快照是浏览器原文，可能含旧版本落盘的 <nsfw_sugar>/<sup> 元信息块、
+    「建议一：…」行和引擎拼进 user 消息的记忆前缀（notes/070）。
+    """
+    out = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = m.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        if role == "user":
+            content = memlib.strip_engine_prefix(content)
+        else:
+            content = _strip_sug(content)
+        content = (content or "").strip()
+        if content:
+            c = dict(m)
+            c["content"] = content
+            out.append(c)
+    return out
 
 
 def snapshot_sessions(card_id=None):
@@ -1415,13 +1445,15 @@ def _strip_system_reminder(text):
 
 
 def _strip_sug(text):
-    """续写回灌前必须剥掉 <sug> 块。
+    """续写回灌前必须剥掉 <sug> 块与元信息块。
 
     上游模型看到 assistant 历史里有 <sug>...</sug>，会当成格式样板照抄，
     于是每一轮都再产一个 sug 块；累积正文里就出现多个 sug，
     前端删块后仍会露裸标签，正文也显得重复。首轮输出保持原样给前端解析。
     """
     t = _strip_bad_sug(text)
+    t, _ = _extract_labeled_sug(t)
+    t = _strip_meta_blocks(t)
     t = SUG_BLOCK_RE.sub("", t)
     return SUG_STRAY_RE.sub("", t).strip()
 
@@ -1439,14 +1471,103 @@ def _strip_status_blocks(text):
     return STATUS_STRAY_RE.sub("", s).strip()
 
 
+# 模型会把上游系统提示 / 自己的规划当成正文吐出来（notes/070）：
+#   <nsfw_sugar>
+#   - 展现她善于用迂回方式表达真实想法的特点
+#   - 通过环境噪音营造安全感，降低她的警惕性
+#   </nsfw_sugar>
+# 也会把建议写成正文行，或用错标签：<sup>建议一：…|建议二：…|建议三：…</sup>。
+# 这些都不是正文，展示前一律剥掉。
+META_BLOCK_TAGS = (
+    r"nsfw_sugar|sugar|nsfw|thought|thinking|analysis|plan|planning|outline|"
+    r"scratchpad|inner|instructions?|suggestions?|sup"
+)
+META_BLOCK_RE = re.compile(
+    r"<(" + META_BLOCK_TAGS + r")\b[^>]*>[\s\S]*?</\1\s*>", re.I)
+META_OPEN_RE = re.compile(r"<(" + META_BLOCK_TAGS + r")\b[^>]*>", re.I)
+META_TAG_RE = re.compile(r"</?(" + META_BLOCK_TAGS + r")\b[^>]*>", re.I)
+# 正文里残留的半截开标签（"…<sup" 被截断）
+META_PARTIAL_OPEN_RE = re.compile(r"<[A-Za-z][A-Za-z0-9_]*[ \t]*$")
+# 建议块的标签（把 <sup> 变成换行，让「建议一：」落在行首）
+SUP_TAG_RE = re.compile(r"</?(?:sup|suggestions?)\b[^>]*>", re.I)
+# 「建议一：…」行；兼容 markdown 包裹（**建议一**:）与全角/半角冒号
+LABELED_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:[0-9]{1,2}[.、)）][ \t]*)?(?:[*_]{0,2})[ \t]*"
+    r"(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：、][ \t]*(.*)$")
+PIPE_ITEM_LABEL_RE = re.compile(
+    r"^[ \t]*(?:[0-9]{1,2}[.、)）][ \t]*)?(?:[*_]{0,2})[ \t]*"
+    r"(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：、][ \t]*")
+
+
+def _strip_meta_blocks(text):
+    """剥掉 <nsfw_sugar>/<sup>/<plan> 一类被模型当正文吐出的元信息块。
+
+    闭合块整块删；只剩开标签（被 maxTokens 截断）时从它砍到结尾——
+    后面不再可能是正文。
+    """
+    t = META_BLOCK_RE.sub("", text or "")
+    m = META_OPEN_RE.search(t)
+    if m:
+        t = t[:m.start()]
+    t = META_TAG_RE.sub("", t)
+    return META_PARTIAL_OPEN_RE.sub("", t).strip()
+
+
+def _extract_labeled_sug(text):
+    """把模型写成正文的「建议一：…/建议二：…」建议块抠成建议项。
+
+    返回 (body, items)。块可以出现在正文中间（实测 card 2522404 就是写了一段、
+    插三行建议、再接着写一段），所以只删「连续建议行」本身，前后正文都保留。
+    支持 markdown 包裹（**建议一**:）与竖线分隔。items 少于 2 条视为没命中，
+    原文原样返回（宁可保留，不乱删正文）。
+    """
+    raw = text or ""
+    # <sup>…</sup> 里的建议先摊平成普通行，否则不在行首匹配不到。
+    t = SUP_TAG_RE.sub("\n", raw)
+    matches = list(LABELED_LINE_RE.finditer(t))
+    if not matches:
+        return raw, []
+    # 只把「行与行之间只有空白」的连续建议行归为一组（允许中间空行）
+    groups, cur = [], [matches[0]]
+    for m in matches[1:]:
+        if t[cur[-1].end():m.start()].strip() == "":
+            cur.append(m)
+        else:
+            groups.append(cur)
+            cur = [m]
+    groups.append(cur)
+    best_items, best = [], None
+    for g in groups:
+        items = []
+        for m in g:
+            for part in (m.group(1) or "").split("|"):
+                p = PIPE_ITEM_LABEL_RE.sub("", part)
+                p = META_TAG_RE.sub("", p)
+                p = p.strip().strip("*_`").strip()
+                p = p.strip("-—*·• ").strip().strip("“”\"「」『』").strip()
+                if p and p not in items:
+                    items.append(p)
+        if len(items) > len(best_items):
+            best_items, best = items, g
+    if len(best_items) < 2 or not best:
+        return raw, []
+    head = t[:best[0].start()].rstrip()
+    tail = t[best[-1].end():].lstrip()
+    body = (head + "\n\n" + tail).strip() if head and tail else (head or tail)
+    return body, best_items[:3]
+
+
 # 建议回复（每轮末尾的三条快捷句）：
 # 上游平台按模型决定是否 armed（实测 Flux/Turbo 会吐 <sug> 与 suggestedReplies，
 # Surge/Pulse 不吐）。客户端在 content 末尾追加格式要求，保证各模型都有；
 # 再把 complete 事件里的 suggestedReplies 兜底补成 <sug> 块（正文已有则跳过）。
 SUG_INSTR = os.environ.get("SUG_INSTR", "1") != "0"
 SUG_FORMAT_HINT = (
-    "\n\n【格式要求】正文结束后另起一行输出 <sug>建议一|建议二|建议三</sug>："
-    "三条建议用竖线分隔，不加引号、不加其它标签。"
+    "\n\n【格式要求】正文结束后另起一行，严格按下面三行输出三条接话建议"
+    "（每条一行，不加引号、不加任何 < > 标签、不写解释）：\n"
+    "建议一：……\n建议二：……\n建议三：……\n"
+    "这是唯一有效的建议格式；历史消息里出现过的旧格式说明一律作废，"
+    "不要把「建议」、标签或任何说明写进正文。"
 )
 
 # 上游账号显示名是注册时自动生成的「用户xxxxx」（如用户d57640），模型会把它当称呼。
@@ -1562,11 +1683,17 @@ def suggest_followup(pool, st, name, text, stop_event=None, card_id=None):
         res = generate(pool[name]["cookie"], cid, card, m, 400, prompt,
                        lambda *a, **k: None, want_sug=False, stop_event=stop_event)
         body = res.get("text") or ""
+        items = []
         hit = SUG_BLOCK_RE.search(body)
-        if not hit:
-            continue
-        inner = hit.group(0)[len("<sug>"):-len("</sug>")]
-        items = [x.strip() for x in inner.split('|')]
+        if hit:
+            inner = hit.group(0)[len("<sug>"):-len("</sug>")]
+            items = [x.strip() for x in inner.split('|')]
+        if not items:
+            # generate() 已把「建议一：…」行抠成 plain_sug
+            items = list(res.get("plain_sug") or [])
+        if not items:
+            # 纯三行输出（没标签没编号）
+            items = [ln.strip(" -—*·•") for ln in body.split("\n")]
         items = [x for x in items if x and len(x) <= 40][:3]
         if items:
             log("建议兜底 %s：%d 条" % (m, len(items)))
@@ -1717,6 +1844,7 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
     """
     text = ""
     last_text = ""
+    plain_sug = []
     fallback_used = False
     hist = list(history or [])
     stop = stop_event if stop_event is not None else STOP
@@ -1785,6 +1913,9 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                 fallback_used = True
 
         if res.get("status") == "ok":
+            for it in (res.get("plain_sug") or []):
+                if it not in plain_sug:
+                    plain_sug.append(it)
             piece = _sanitize_user_names((res.get("text") or "").strip())
             if not piece:
                 log("round %d 返回空正文，停止续写" % (i + 1), "warn")
@@ -1816,10 +1947,12 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                     "stopped_reason": (res.get("upgradeReason")
                                        or res.get("reason") or res.get("error")),
                     "last_text": last_text,
+                    "plain_sug": plain_sug[:3],
                     "fallback_model": MULTI_FALLBACK_MODEL if fallback_used else None}
         return res
     return {"status": "ok", "text": text, "done": True, "rounds": rounds,
             "last_text": last_text,
+            "plain_sug": plain_sug[:3],
             "fallback_model": MULTI_FALLBACK_MODEL if fallback_used else None}
 
 
@@ -2444,6 +2577,12 @@ def run_site_chat(payload, emit, stop_event=None):
             continue
         if res["status"] == "ok":
             final_text = _clean_markup(_sanitize_user_names(res["text"]))
+            final_text = _strip_meta_blocks(final_text)
+            # 模型用「建议一：…」行写出的建议，转成前端认识的 <sug> 块；
+            # profile 里已经有 <sug> 时不重复补（_append_sug 自带判断）。
+            plain_sug = [x for x in (res.get("plain_sug") or []) if len(x) <= 60]
+            if plain_sug and not free:
+                final_text = _append_sug(final_text, plain_sug)
             if free:
                 # 免费模型不产「动态接话建议」：它只吐卡片固定模板的「建议X/-/1.」行
                 # 或状态面板，抠出来跟当前剧情弱相关/不相关。这里只剥掉写进 <sug> 的
@@ -2845,6 +2984,7 @@ class Handler(BaseHTTPRequestHandler):
             # 浏览器上传过快照时优先用它：手机 localStorage 的完整消息比上游分块更全。
             snap = load_snapshot(card_id, session_id)
             if snap:
+                snap = sanitize_snapshot_messages(snap)
                 return self._json(200, {"messages": snap, "source": "snapshot",
                                         "count": len(snap)})
             st = load_state()
@@ -3107,6 +3247,7 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 chars += len(content)
                 msgs.append({"role": role, "content": content})
+            msgs = sanitize_snapshot_messages(msgs)
             save_snapshot(card_id, session_id, msgs)
             log("会话快照 %s/%s：%d 条" % (card_id, session_id[:8], len(msgs)))
             return self._json(200, {"ok": True, "count": len(msgs)})

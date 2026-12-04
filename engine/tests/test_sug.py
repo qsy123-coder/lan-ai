@@ -30,5 +30,29 @@ class BadSugTest(unittest.TestCase):
         self.assertEqual(s._strip_sug(raw), "正文。")
 
 
+class ArchiveCleanTest(unittest.TestCase):
+    def test_drops_engine_continue_and_merges(self):
+        cont = s.ARCHIVE_CONTINUE_PREFIX + "，不要重复。"
+        msgs = [
+            {"role": "assistant", "content": "开场"},
+            {"role": "user", "content": "今天有点累"},
+            {"role": "assistant", "content": "A"},
+            {"role": "user", "content": cont},
+            {"role": "assistant", "content": "B"},
+            {"role": "user", "content": cont},
+            {"role": "assistant", "content": "C"},
+        ]
+        out = s.clean_archive_messages(msgs)
+        self.assertEqual([m["role"] for m in out],
+                         ["assistant", "user", "assistant"])
+        self.assertEqual(out[2]["content"], "A\n\nB\n\nC")
+
+    def test_manual_continue_kept(self):
+        msgs = [{"role": "user", "content": "继续"},
+                {"role": "assistant", "content": "正文"}]
+        out = s.clean_archive_messages(msgs)
+        self.assertEqual(out[0]["content"], "继续")
+
+
 if __name__ == "__main__":
     unittest.main()

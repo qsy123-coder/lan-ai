@@ -118,6 +118,30 @@ function stripBadSug(src) {
   return s;
 }
 
+// 引擎多轮续写的内部 user 消息，不是用户说的话；历史回放/本地缓存里都要删。
+const ENGINE_CONTINUE_PREFIX = "继续。从上一段的最后一个字直接往下写";
+const isEngineContinue = (m) => m && m.role === "user" &&
+  String(m.content || "").trim().startsWith(ENGINE_CONTINUE_PREFIX);
+
+// 删掉续写内部消息，并把因此变成连续的 assistant 合并回一条完整回复。
+function cleanHistoryList(list) {
+  const out = [];
+  for (const m of Array.isArray(list) ? list : []) {
+    if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+    if (isEngineContinue(m)) continue;
+    const last = out[out.length - 1];
+    if (last && last.role === "assistant" && m.role === "assistant") {
+      out[out.length - 1] = {
+        ...last,
+        content: `${last.content}\n\n${m.content}`,
+      };
+    } else {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
 // 只砍「最后一个 <\/sug> 之后」残留的未闭合块，
 // 不能直接 /<sug>[\s\S]*$/ —— 那会把后面的正文全吐掉。
 function stripOpenSug(src) {
@@ -445,7 +469,11 @@ export default function ChatClient({ card, initialSession }) {
     sidRef.current = sid;
 
     // 1) 本会话消息（多会话按 sid 隔离；新会话就是空的，绝不从别处复制）
-    const saved = readJSON(mkey(card.id, sid), []);
+    const rawSaved = readJSON(mkey(card.id, sid), []);
+    const saved = cleanHistoryList(rawSaved);
+    if (Array.isArray(rawSaved) && saved.length !== rawSaved.length) {
+      try { localStorage.setItem(mkey(card.id, sid), JSON.stringify(saved)); } catch {}
+    }
     setMsgs(saved);
 
     // 3) 会话索引：upsert 当前会话
@@ -494,12 +522,12 @@ export default function ChatClient({ card, initialSession }) {
           const r = await fetch(q, { cache: "no-store" });
           if (r.ok) {
             const j = await r.json();
-            const list = (j?.messages || []).map((m, i) => ({
+            const list = cleanHistoryList((j?.messages || []).map((m, i) => ({
               id: `h${i}`,
               role: m.role,
               content: m.content,
               ts: Date.now() - ((j.messages.length - i) * 1000),
-            }));
+            })));
             if (alive && list.length > saved.length) {
               setMsgs(list);
               localStorage.setItem(mkey(card.id, sid), JSON.stringify(list));
@@ -517,12 +545,12 @@ export default function ChatClient({ card, initialSession }) {
             if (!alive || !all) return;
             const seed = all[String(card.id)];
             if (!seed || !Array.isArray(seed.msgs) || !seed.msgs.length) return;
-            const restored = seed.msgs.map((m, i) => ({
+            const restored = cleanHistoryList(seed.msgs.map((m, i) => ({
               id: `s${i}`,
               role: m.role,
               content: m.content,
               ts: Date.now() - (seed.msgs.length - i) * 1000,
-            }));
+            })));
             setMsgs(restored);
             if (seed.chatId) chatIdRef.current = seed.chatId;
             if (seed.account) seedAcctRef.current = seed.account;
@@ -877,6 +905,7 @@ export default function ChatClient({ card, initialSession }) {
       const MAX_SEND_MSGS = 200;
       const history = base
         .filter((m) => m.role === "user" || m.role === "assistant")
+        .filter((m) => !isEngineContinue(m))
         .slice(-MAX_SEND_MSGS)
         .map((m) => ({
           role: m.role,
@@ -1059,7 +1088,9 @@ export default function ChatClient({ card, initialSession }) {
       setNote("当前会话没有 sessionId，无法上传");
       return;
     }
-    const list = (msgs || []).filter((m) => m.role === "user" || m.role === "assistant");
+    const list = (msgs || [])
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .filter((m) => !isEngineContinue(m));
     if (!list.length) {
       setNote("本会话没有消息可上传");
       return;

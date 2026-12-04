@@ -254,7 +254,43 @@ SUGGESTION t=40.5s  len=1250
 
 即输入框在 10s 就解锁，建议 30s 后补上；旧逻辑要等 40s 才 complete。
 
-## 10. 回滚
+## 10. 续写 8 段在第 4/8 轮停止（2026-12-04）
+
+现象：选「续写 8 段」后没有跑满，`a7e7dd17` 在 14:06 的日志：
+
+```
+多轮续写 8 轮：筛选余额 ≥ 26.1 的号 125 个
+site: ... account=d113 chat=7d8c895f
+round 4 停止：status=exhausted reason=credit
+```
+
+根因：
+
+1. 选号公式只按 `MIN_PREPAY × rounds`（3.2×8=25.6）预留，d113 余额约 26
+   刚好过线，但 **Pulse 128K 实际每轮约 10–12 分**，第 4 轮就不够；
+2. 会话绑定 d113 时优先用原号，没有强制换到高余额号；
+3. 某一轮 credit 不足时直接 partial 返回，不会用别的档位补完。
+
+修复：
+
+- 多轮预留改为每轮 **5 分** + maxTokens 估算，8 轮需要 ≥45 分；
+- 候选按余额**降序**，8 轮优先用 90/95 分号（实测 d003 90 分跑满 8 轮）；
+- 某轮仍 `upgrade_needed/credit` 时，**这一轮自动降级到
+  `x-apex-surge-0505`（32K）**补完，`complete` 带 `fallbackModel`，
+  前端提示「余额不足，后段改用 …」；
+- `complete` 增加 `stoppedReason`，partial 时前端显示具体原因（credit/trial）。
+
+验证（新会话，Pulse 8 轮，maxTokens 500，ownSug=false）：
+
+```
+ROUND 1..8 全部出现
+COMPLETE t=49.1s len=6220 rounds=8 partial=False stoppedBy=None
+日志：多轮续写 8 轮：筛选余额 ≥ 45.0 的号 123 个，用最高 d003(90.0)
+```
+
+`unittest 122 tests OK`（新增 fallback 1 例）。
+
+## 11. 回滚
 
 ```bash
 cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py

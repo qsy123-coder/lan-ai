@@ -731,6 +731,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/multi-round-seam` | 多轮接缝去重：最长后缀==前缀匹配，剥掉新一轮开头重复的上一轮最后一句（notes/065 §8.1） | 已上线 |
 | 2026-12-04 | `fix/complete-early` | 正文写完先 complete 解锁输入框，建议兜底移到之后推 suggestion；修「光标停在末尾、输入框一直生成中」（notes/065 §9） | 已上线 |
 | 2026-12-04 | `fix/multi-round-reserve` | 8 轮续写按每轮 5 分预留 + 余额降序选号；仍不足时该轮降级 Surge 32K 补完；complete 带 stoppedReason/fallbackModel（notes/065 §10） | 已上线 |
+| 2026-12-04 | `fix/sug-leak` | 写坏的 `"sug>` 元建议块清理：引擎 BAD_SUG_RE + complete/history 双层剥离，前端 stripBadSug；修 9 轮剧情被规划块回灌成循环（notes/065 §11） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

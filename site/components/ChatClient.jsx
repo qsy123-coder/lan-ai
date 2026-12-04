@@ -1434,12 +1434,18 @@ export default function ChatClient({ card, initialSession }) {
               alignItems: "center",
               justifyContent: "flex-end",
               padding: "0 16px",
-              opacity: showJump ? 1 : 0,
-              pointerEvents: showJump ? "auto" : "none",
-              transition: "opacity 220ms ease",
+              background: "var(--ch-bg)",
             }}
           >
-            <div style={{ display: "flex", gap: 12 }}>
+            <div
+              style={{
+                display: "flex",
+                gap: 12,
+                opacity: showJump ? 1 : 0,
+                pointerEvents: showJump ? "auto" : "none",
+                transition: "opacity 220ms ease",
+              }}
+            >
               <button
                 type="button"
                 className="press"
@@ -1588,7 +1594,14 @@ export default function ChatClient({ card, initialSession }) {
             ) : null}
           </div>
 
-          <div className="custom-sug">
+          <div
+            className="custom-sug"
+            style={{
+              background: "var(--ch-bg)",
+              margin: 0,
+              padding: "5px 16px 6px",
+            }}
+          >
             {customSug.map((txt, i) => (
               <span className="csug-item" key={txt}>
                 <button

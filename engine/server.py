@@ -1617,7 +1617,7 @@ def recent_turns_text(history, n=6, limit=600, tail_limit=900):
     return "\n".join(lines)
 
 
-SEAM_MIN_CHARS = 12
+SEAM_MIN_CHARS = 16
 _SEAM_SKIP = set(" \t\r\n`＊*「」“”\"'…—-_")
 
 
@@ -1633,36 +1633,29 @@ def _norm_map(text):
 
 
 def _strip_seam_repeat(prev_text, piece):
-    """多轮接缝去重：新一轮若以「上一轮最后一行/最后一句」开头，剥掉重复段。
+    """多轮接缝去重：剥掉新一轮开头与「上一轮结尾」重复的最长后缀。
 
-    Pulse 续写常在第二轮开头原样复述上一轮最后一句话（实测 a7e7dd17：
-    「今晚大家睡得早的话……你要不要来找我说说话？」重复了一次）。
-    这里只剥完全相同的开头；找不到就不动，避免误删正常承接。
+    Pulse 续写常在第二轮开头原样复述上一轮最后一句话；这句话在上一轮里
+    可能不是独立一行（前面还有“她问了一句：”），所以按「上一轮的最长后缀
+    == 新一轮的最长前缀」匹配，而不是只比最后一行。
+    只剥 >=16 个归一化字符的完全匹配；剥完不足 20 字则不动。
     """
     p = (piece or "").strip()
     prev = (prev_text or "").strip()
     if not p or not prev:
         return p
-    lines = [ln.strip() for ln in prev.splitlines() if ln.strip()]
-    if not lines:
-        return p
-    last_line = lines[-1]
-    candidates = [last_line]
-    last_sent = re.split(r"[。！？!?]+", last_line)[-1].strip()
-    if last_sent and last_sent != last_line:
-        candidates.append(last_sent)
-    for cand in candidates:
-        k = _norm_map(cand)[0]
-        if len(k) < SEAM_MIN_CHARS:
+    np, ip = _norm_map(p)
+    nv, _ = _norm_map(prev)
+    max_l = min(len(np), len(nv), 240)
+    for length in range(max_l, SEAM_MIN_CHARS - 1, -1):
+        if nv[-length:] != np[:length]:
             continue
-        np, idx = _norm_map(p)
-        if not np.startswith(k):
-            continue
-        raw_end = idx[len(k) - 1] + 1
+        raw_end = ip[length - 1] + 1
         rest = p[raw_end:].lstrip()
         rest = re.sub(r"^[」”\"'。！？!?…—\-]+\s*", "", rest)
         if len(_norm_map(rest)[0]) >= 20:
             return rest
+        break
     return p
 
 

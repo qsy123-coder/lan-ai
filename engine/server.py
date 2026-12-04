@@ -1625,6 +1625,7 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
     任一环节失败就带着已有正文返回 ok，不丢内容。
     """
     text = ""
+    last_text = ""
     hist = list(history or [])
     stop = stop_event if stop_event is not None else STOP
     for i in range(max(1, int(rounds))):
@@ -1674,6 +1675,7 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
             if not piece:
                 log("round %d 返回空正文，停止续写" % (i + 1), "warn")
                 break
+            last_text = piece
             if i > 0:
                 text = (text.rstrip() + "\n\n" + piece).strip()
                 emit("delta", {"text": "\n\n" + _clean_markup(_sanitize_user_names(piece))})
@@ -1690,9 +1692,11 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
         if text:
             return {"status": "ok", "text": text, "done": True,
                     "partial": True, "stopped_by": res.get("status"),
-                    "stopped_reason": res.get("reason") or res.get("error")}
+                    "stopped_reason": res.get("reason") or res.get("error"),
+                    "last_text": last_text}
         return res
-    return {"status": "ok", "text": text, "done": True, "rounds": rounds}
+    return {"status": "ok", "text": text, "done": True, "rounds": rounds,
+            "last_text": last_text}
 
 
 def fetch_chat_count(cookie, chat_id):
@@ -2321,10 +2325,13 @@ def run_site_chat(payload, emit, stop_event=None):
             # 否则会拿一句拒答去调用两次额外模型。上游已把这轮写进自己的存档，
             # 留在同一 chat 里下一轮只会继续拒答/复读，所以直接丢掉它，
             # 用 fresh chat + 摘要 + 最近原文重试（最多 2 次）。
-            bad = ("stub" if memlib.is_stub_reply(final_text)
-                   else "repeat" if memlib.is_verbatim_repeat(final_text, history)
-                   else "dup" if (memlib.duplicate_in_reply(final_text)
-                                  or memlib.cross_turn_duplicate(final_text, history))
+            # 多轮续写时只检查「最后一轮」：把两轮拼起来做重复检测会把
+            # 轮间正常承接误判成整段复读，进而把两轮都丢掉（Pulse 2 轮只剩 1 轮）。
+            check_text = (res.get("last_text") or final_text) if rounds > 1 else final_text
+            bad = ("stub" if memlib.is_stub_reply(check_text)
+                   else "repeat" if memlib.is_verbatim_repeat(check_text, history)
+                   else "dup" if (memlib.duplicate_in_reply(check_text)
+                                  or memlib.cross_turn_duplicate(check_text, history))
                    else "")
             if bad:
                 log("站点回复异常（%s）：%s" % (bad, final_text[:100].replace("\n", " ")),

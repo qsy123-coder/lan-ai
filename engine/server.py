@@ -1490,10 +1490,13 @@ META_TAG_RE = re.compile(r"</?(" + META_BLOCK_TAGS + r")\b[^>]*>", re.I)
 META_PARTIAL_OPEN_RE = re.compile(r"<[A-Za-z][A-Za-z0-9_]*[ \t]*$")
 # 建议块的标签（把 <sup> 变成换行，让「建议一：」落在行首）
 SUP_TAG_RE = re.compile(r"</?(?:sup|suggestions?)\b[^>]*>", re.I)
-LABELED_SUG_START_RE = re.compile(r"(?:^|\n)[ \t]*(?:建议|提示|选项)[ \t]*[一1][ \t]*[:：]")
-LABELED_SUG_NEXT_RE = re.compile(r"(?:^|[\n|])[ \t]*(?:建议|提示|选项)[ \t]*[二2][ \t]*[:：]")
-LABELED_SUG_ITEM_RE = re.compile(
-    r"^[ \t]*(?:\d+[.、)）][ \t]*)?(?:建议|提示|选项)?[ \t]*[一二三123][ \t]*[:：][ \t]*")
+# 「建议一：…」行；兼容 markdown 包裹（**建议一**:）与全角/半角冒号
+LABELED_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123]"
+    r"[ \t]*(?:[*_]{0,2})[ \t]*[:：][ \t]*(.*)$")
+PIPE_ITEM_LABEL_RE = re.compile(
+    r"^[ \t]*(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123]"
+    r"[ \t]*(?:[*_]{0,2})[ \t]*[:：][ \t]*")
 
 
 def _strip_meta_blocks(text):
@@ -1511,34 +1514,47 @@ def _strip_meta_blocks(text):
 
 
 def _extract_labeled_sug(text):
-    """把模型写成正文的「建议一：…/建议二：…/建议三：…」抠成建议项。
+    """把模型写成正文的「建议一：…/建议二：…」建议块抠成建议项。
 
-    返回 (body, items)。只认最后一处「建议一」且其后出现「建议二」的块，
-    正文里偶尔出现的台词「建议一」不会被误判。items 少于 2 条视为没命中，
+    返回 (body, items)。块可以出现在正文中间（实测 card 2522404 就是写了一段、
+    插三行建议、再接着写一段），所以只删「连续建议行」本身，前后正文都保留。
+    支持 markdown 包裹（**建议一**:）与竖线分隔。items 少于 2 条视为没命中，
     原文原样返回（宁可保留，不乱删正文）。
     """
     raw = text or ""
     # <sup>…</sup> 里的建议先摊平成普通行，否则不在行首匹配不到。
     t = SUP_TAG_RE.sub("\n", raw)
-    starts = [m.start() for m in LABELED_SUG_START_RE.finditer(t)]
-    idx = -1
-    for s in starts:
-        if LABELED_SUG_NEXT_RE.search(t[s:]):
-            idx = s
-    if idx < 0:
+    matches = list(LABELED_LINE_RE.finditer(t))
+    if not matches:
         return raw, []
-    head = t[:idx].rstrip()
-    tail = t[idx:]
-    items = []
-    for part in re.split(r"[|\n]", tail):
-        p = LABELED_SUG_ITEM_RE.sub("", part)
-        p = META_TAG_RE.sub("", p)
-        p = p.strip().strip("-*·• ").strip().strip("“”\"「」『』").strip()
-        if p and p not in items:
-            items.append(p)
-    if len(items) < 2:
+    # 只把「行与行之间只有空白」的连续建议行归为一组（允许中间空行）
+    groups, cur = [], [matches[0]]
+    for m in matches[1:]:
+        if t[cur[-1].end():m.start()].strip() == "":
+            cur.append(m)
+        else:
+            groups.append(cur)
+            cur = [m]
+    groups.append(cur)
+    best_items, best = [], None
+    for g in groups:
+        items = []
+        for m in g:
+            for part in (m.group(1) or "").split("|"):
+                p = PIPE_ITEM_LABEL_RE.sub("", part)
+                p = META_TAG_RE.sub("", p)
+                p = p.strip().strip("*_`").strip()
+                p = p.strip("-—*·• ").strip().strip("“”\"「」『』").strip()
+                if p and p not in items:
+                    items.append(p)
+        if len(items) > len(best_items):
+            best_items, best = items, g
+    if len(best_items) < 2 or not best:
         return raw, []
-    return head, items[:3]
+    head = t[:best[0].start()].rstrip()
+    tail = t[best[-1].end():].lstrip()
+    body = (head + "\n\n" + tail).strip() if head and tail else (head or tail)
+    return body, best_items[:3]
 
 
 # 建议回复（每轮末尾的三条快捷句）：

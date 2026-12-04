@@ -38,8 +38,10 @@
 - 新增 `META_BLOCK_TAGS` / `META_BLOCK_RE` / `META_OPEN_RE` / `META_TAG_RE` 与
   `_strip_meta_blocks()`：剥 `<nsfw_sugar>`、`<sup>`、`<plan>`、`<thought>` 等元信息块；
   只剩开标签（被 maxTokens 截断）时从开标签砍到结尾。
-- 新增 `_extract_labeled_sug()`：把「建议一：…/建议二：…/建议三：…」（含 `<sup>` 包裹、
-  竖线分隔或逐行）抠成建议项；只认最后一处「建议一」且其后出现「建议二」，正文台词不误判。
+- 新增 `_extract_labeled_sug()`：把「建议一：…/建议二：…/建议三：…」抠成建议项。
+  兼容 `<sup>` 包裹、竖线分隔、逐行、以及 markdown 包裹（`**建议一**:`）。
+  实测线上是**中段**插入（写一段 → 三行加粗建议 → 再写一段），所以只删「连续建议行」
+  本身，前后正文都保留，不截断。
 - `generate()`：文本收尾时先抠建议（放进返回值 `plain_sug`），再剥元信息块；
   `generate_long()` 汇总各轮 `plain_sug`。
 - `run_site_chat()`：`plain_sug` 非空且非免费档 → `_append_sug()` 转成 `<sug>` 块，

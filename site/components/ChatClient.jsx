@@ -191,9 +191,8 @@ const META_BLOCK_RE_G = new RegExp(`<(${META_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s
 const META_OPEN_RE = new RegExp(`<(${META_TAGS})\\b[^>]*>`, "i");
 const META_TAG_RE_G = new RegExp(`<\\/?(${META_TAGS})\\b[^>]*>`, "gi");
 const SUP_TAG_RE_G = /<\/?(?:sup|suggestions?)\b[^>]*>/gi;
-const LABELED_SUG_START_RE = /(?:^|\n)[ \t]*(?:建议|提示|选项)[ \t]*[一1][ \t]*[:：]/g;
-const LABELED_SUG_NEXT_RE = /(?:^|[\n|])[ \t]*(?:建议|提示|选项)[ \t]*[二2][ \t]*[:：]/;
-const LABELED_SUG_ITEM_RE = /^[ \t]*(?:\d+[.、)）][ \t]*)?(?:建议|提示|选项)?[ \t]*[一二三123][ \t]*[:：][ \t]*/;
+const LABELED_LINE_RE = /^[ \t]*(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：][ \t]*(.*)$/gm;
+const PIPE_ITEM_LABEL_RE = /^[ \t]*(?:[*_]{0,2})[ \t]*(?:建议|提示|选项)[ \t]*[一二三123][ \t]*(?:[*_]{0,2})[ \t]*[:：][ \t]*/;
 
 function stripMetaBlocks(src) {
   let s = String(src || "").replace(META_BLOCK_RE_G, "");
@@ -205,33 +204,49 @@ function stripMetaBlocks(src) {
   return s.replace(/<[A-Za-z][A-Za-z0-9_]*[ \t]*$/, "").trim();
 }
 
-// 「建议一：…/建议二：…/建议三：…」行 → 建议项；只认最后一处且其后出现「建议二」，
-// 正文里偶尔出现的台词不会被误判。
+// 「建议一：…」行 → 建议项。块可能出现在正文中间（实测 card 2522404：写一段、
+// 插三行建议、再接着写），只删连续建议行本身，前后正文都保留。
+// 只把「行与行之间只有空白」的连续建议行归为一组（允许中间空行）。
 function extractLabeledSug(src) {
   const raw = String(src || "");
   const t = raw.replace(SUP_TAG_RE_G, "\n");
-  let idx = -1;
-  LABELED_SUG_START_RE.lastIndex = 0;
-  let m;
-  while ((m = LABELED_SUG_START_RE.exec(t))) {
-    if (LABELED_SUG_NEXT_RE.test(t.slice(m.index))) idx = m.index;
+  const matches = [...t.matchAll(LABELED_LINE_RE)];
+  if (!matches.length) return { text: raw, items: [] };
+  const groups = [];
+  let cur = [matches[0]];
+  for (const m of matches.slice(1)) {
+    const prevEnd = cur[cur.length - 1].index + cur[cur.length - 1][0].length;
+    if (t.slice(prevEnd, m.index).trim() === "") cur.push(m);
+    else { groups.push(cur); cur = [m]; }
   }
-  if (idx < 0) return { text: raw, items: [] };
-  const head = t.slice(0, idx).replace(/\s+$/, "");
-  const tail = t.slice(idx);
-  const items = [];
-  for (let part of tail.split(/[|\n]/)) {
-    part = part
-      .replace(LABELED_SUG_ITEM_RE, "")
-      .replace(META_TAG_RE_G, "")
-      .trim()
-      .replace(/^[-*·•\s]+|[-*·•\s]+$/g, "")
-      .replace(/^[“"「『]|[”"」』]$/g, "")
-      .trim();
-    if (part && !items.includes(part)) items.push(part);
+  groups.push(cur);
+  let bestItems = [];
+  let best = null;
+  for (const g of groups) {
+    const items = [];
+    for (const m of g) {
+      for (let part of String(m[1] || "").split("|")) {
+        part = part
+          .replace(PIPE_ITEM_LABEL_RE, "")
+          .replace(META_TAG_RE_G, "")
+          .trim()
+          .replace(/^[*_`\s]+|[*_`\s]+$/g, "")
+          .replace(/^[-—*·•\s]+|[-—*·•\s]+$/g, "")
+          .replace(/^[“"「『]|[”"」』]$/g, "")
+          .trim();
+        if (part && !items.includes(part)) items.push(part);
+      }
+    }
+    if (items.length > bestItems.length) { bestItems = items; best = g; }
   }
-  if (items.length < 2) return { text: raw, items: [] };
-  return { text: head, items: items.slice(0, 6) };
+  if (bestItems.length < 2 || !best) return { text: raw, items: [] };
+  const blockStart = best[0].index;
+  const last = best[best.length - 1];
+  const blockEnd = last.index + last[0].length;
+  const head = t.slice(0, blockStart).replace(/\s+$/, "");
+  const tail = t.slice(blockEnd).replace(/^\s+/, "");
+  const text = head && tail ? `${head}\n\n${tail}` : (head || tail);
+  return { text, items: bestItems.slice(0, 6) };
 }
 
 function splitSug(text) {

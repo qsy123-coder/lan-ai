@@ -58,6 +58,13 @@ class MetaLeakTest(unittest.TestCase):
         self.assertEqual(body, "她抬眼看你。")
         self.assertEqual(items, ["A", "B", "C"])
 
+    def test_markdown_mid_message_block_removed_keeps_body(self):
+        raw = ("她把脚探过来。\n\n**建议一**: 延续氛围\n\n"
+               "**建议二**: 推进亲密\n\n**建议三**: 转移话题\n\n她收回脚，轻轻踩住你。")
+        body, items = s._extract_labeled_sug(raw)
+        self.assertEqual(items, ["延续氛围", "推进亲密", "转移话题"])
+        self.assertEqual(body, "她把脚探过来。\n\n她收回脚，轻轻踩住你。")
+
     def test_native_sug_block_not_treated_as_labeled(self):
         raw = "正文。<sug>甲|乙|丙</sug>"
         body, items = s._extract_labeled_sug(raw)

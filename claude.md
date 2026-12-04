@@ -735,6 +735,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/history-continue` | 前端不再显示引擎续写指令：`clean_archive_messages` 删内部 user 并合并连续 assistant；前端 cleanHistoryList 覆盖加载/恢复/seeds/发送（notes/065 §12） | 已上线 |
 | 2026-12-04 | `feat/jump-to-user` | 聊天页往上滑时浮出「↑ 我的上一条」，跳到当前视口上方最近一条用户消息，支持连续点击逐条回溯（notes/066） | 已上线 |
 | 2026-12-04 | `feat/jump-card-glass` | 「我的上一条」导航卡移到对话右上角（top:68/right:16），深色半透明毛玻璃（blur 16px + saturate），降低不透明度（notes/066） | 已上线 |
+| 2026-12-04 | `feat/jump-prev-next` | 导航改成 `↑ 上一条` / `↓ 下一条` 双按钮；导航行移到 `.msgs` 外固定 32px 占位，不再覆盖用户消息文字（notes/066） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

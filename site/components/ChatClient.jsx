@@ -664,26 +664,32 @@ export default function ChatClient({ card, initialSession }) {
     setShowJump(dist > 240 && msgs.some((m) => m.role === "user"));
   };
 
-  const jumpToPrevUser = useCallback(() => {
+  const jumpToUser = useCallback((dir) => {
     const el = box.current;
     if (!el) return;
     const nodes = Array.from(el.querySelectorAll('[data-role="user"]'));
     if (!nodes.length) return;
     const top = el.getBoundingClientRect().top;
-    // 找当前视口顶部附近及以上的最后一条用户消息
+    // 当前视口顶部及以上最后一条用户消息
     let idx = -1;
     for (let i = 0; i < nodes.length; i++) {
-      const r = nodes[i].getBoundingClientRect();
-      if (r.top <= top + 60) idx = i;
+      if (nodes[i].getBoundingClientRect().top <= top + 60) idx = i;
       else break;
     }
-    if (idx < 0) idx = 0;
-    // 已经停在目标上方时，再往上一条，支持连续点击逐条回溯
-    if (idx > 0) {
-      const r = nodes[idx].getBoundingClientRect();
-      if (r.top >= top - 6 && r.top <= top + 80) idx -= 1;
+    let target;
+    if (dir < 0) {
+      // 上一条：已经在顶部附近就再往上一条
+      if (idx < 0) target = 0;
+      else {
+        const r = nodes[idx].getBoundingClientRect();
+        const atTop = r.top >= top - 6 && r.top <= top + 80;
+        target = Math.max(0, atTop ? idx - 1 : idx);
+      }
+    } else {
+      // 下一条：视口里/上方的下一条用户消息
+      target = idx < 0 ? 0 : Math.min(nodes.length - 1, idx + 1);
     }
-    const delta = nodes[idx].getBoundingClientRect().top - top;
+    const delta = nodes[target].getBoundingClientRect().top - top;
     el.scrollTo({ top: el.scrollTop + delta - 12, behavior: "smooth" });
   }, []);
 
@@ -1401,6 +1407,71 @@ export default function ChatClient({ card, initialSession }) {
             </div>
           ) : null}
 
+          {/* 上一条/下一条我的消息：独立占位行，不覆盖消息文字 */}
+          <div
+            style={{
+              flex: "none",
+              height: 32,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              padding: "0 16px",
+              visibility: showJump ? "visible" : "hidden",
+              opacity: showJump ? 1 : 0,
+              pointerEvents: showJump ? "auto" : "none",
+              transition: "opacity 160ms ease",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                gap: 2,
+                padding: 3,
+                borderRadius: 999,
+                border: "1px solid rgba(255,255,255,0.22)",
+                background: "rgba(20,24,24,0.38)",
+                boxShadow: "0 8px 26px rgba(0,0,0,0.18)",
+                backdropFilter: "blur(16px) saturate(160%)",
+                WebkitBackdropFilter: "blur(16px) saturate(160%)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => jumpToUser(-1)}
+                title="上一条我的消息"
+                style={{
+                  border: 0,
+                  background: "transparent",
+                  color: "#fff",
+                  padding: "5px 10px",
+                  borderRadius: 999,
+                  fontSize: 12,
+                  cursor: "pointer",
+                  lineHeight: 1.2,
+                }}
+              >
+                ↑ 上一条
+              </button>
+              <button
+                type="button"
+                onClick={() => jumpToUser(1)}
+                title="下一条我的消息"
+                style={{
+                  border: 0,
+                  background: "transparent",
+                  color: "#fff",
+                  padding: "5px 10px",
+                  borderRadius: 999,
+                  fontSize: 12,
+                  cursor: "pointer",
+                  lineHeight: 1.2,
+                }}
+              >
+                ↓ 下一条
+              </button>
+            </div>
+          </div>
+
           <div className="msgs" ref={box} onScroll={onScroll}>
             {msgs.length === 0 && !streaming ? (
               <div className="empty-chat">
@@ -1556,37 +1627,6 @@ export default function ChatClient({ card, initialSession }) {
               </button>
             )}
           </div>
-
-          {showJump ? (
-            <button
-              type="button"
-              className="press"
-              onClick={jumpToPrevUser}
-              title="跳到最近一条我的输入"
-              style={{
-                position: "absolute",
-                right: 16,
-                top: 68,
-                zIndex: 20,
-                padding: "7px 12px",
-                borderRadius: 999,
-                border: "1px solid rgba(255,255,255,0.22)",
-                background: "rgba(20,24,24,0.38)",
-                color: "#fff",
-                boxShadow: "0 8px 26px rgba(0,0,0,0.18)",
-                cursor: "pointer",
-                fontSize: 12.5,
-                lineHeight: 1.2,
-                textShadow: "0 1px 2px rgba(0,0,0,0.25)",
-                backdropFilter: "blur(16px) saturate(160%)",
-                WebkitBackdropFilter: "blur(16px) saturate(160%)",
-                opacity: 0.9,
-                transition: "opacity 160ms ease, background 160ms ease",
-              }}
-            >
-              ↑ 我的上一条
-            </button>
-          ) : null}
 
           <div className="composer">
             <div className="composer-inner">

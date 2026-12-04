@@ -2884,7 +2884,6 @@ class Handler(BaseHTTPRequestHandler):
             if len(cands) > 8:
                 cands = cands[-8:]
 
-            opening = ""
             merged = []
             fetched = 0
             last_acct = last_cid = None
@@ -2897,21 +2896,17 @@ class Handler(BaseHTTPRequestHandler):
                         acct, str(chat_id)[:8], err), "warn")
                     continue
                 fetched += 1
+                is_first_chat = (fetched == 1)
                 last_acct, last_cid = acct, chat_id
                 log("存档拼接 %s/%s：%d 条" % (acct, str(chat_id)[:8], len(msgs)))
-                if not opening:
-                    for m in msgs:
-                        if m.get("role") == "assistant" and (m.get("content") or "").strip():
-                            opening = (m.get("content") or "").strip()
-                            break
                 for j, m in enumerate(msgs):
                     role = m.get("role")
                     c = (m.get("content") or "").strip()
                     if role not in ("user", "assistant") or not c:
                         continue
-                    # 后续 chat 的第一条 assistant 是重复的卡片开场
-                    if (j == 0 and role == "assistant" and opening
-                            and (c == opening or c[:80] == opening[:80])):
+                    # 只有后续 chat 的第一条 assistant 是重复的卡片开场；
+                    # 第一份 chat 的开场必须保留。
+                    if (not is_first_chat and j == 0 and role == "assistant"):
                         continue
                     if merged and merged[-1]["role"] == role == "assistant":
                         merged[-1]["content"] += "\n\n" + c

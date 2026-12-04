@@ -325,6 +325,7 @@ export default function ChatClient({ card, initialSession }) {
   const abort = useRef(null);
   const importRef = useRef(null);
   const stick = useRef(true);
+  const jumpTimer = useRef(0);   // 滚动停止后让导航渐隐
   const chatIdRef = useRef(null);   // 恢复的历史属于哪个上游会话
   const seedAcctRef = useRef(null);  // 该会话在哪个号下
   const sidRef = useRef(initialSession || "");  // 当前会话 id（回调里读最新值）
@@ -644,24 +645,40 @@ export default function ChatClient({ card, initialSession }) {
     box.current.scrollTop = box.current.scrollHeight;
   }, [msgs, streaming]);
 
-  // 切换会话/消息变化后重算「我的上一条」按钮；空会话不显示
+  // 切会话先隐藏；之后只由滚动触发显示
   useEffect(() => {
-    const el = box.current;
-    if (!el) {
-      setShowJump(false);
-      return;
+    setShowJump(false);
+    if (jumpTimer.current) {
+      clearTimeout(jumpTimer.current);
+      jumpTimer.current = 0;
     }
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowJump(dist > 240 && msgs.some((m) => m.role === "user"));
-  }, [msgs, sessionId]);
+  }, [sessionId]);
+
+  useEffect(() => () => {
+    if (jumpTimer.current) clearTimeout(jumpTimer.current);
+  }, []);
 
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     stick.current = dist < 80;
-    // 离开底部一定距离、且确实有用户消息时，显示「我的上一条」导航
-    setShowJump(dist > 240 && msgs.some((m) => m.role === "user"));
+    const should = dist > 240 && msgs.some((m) => m.role === "user");
+    if (!should) {
+      setShowJump(false);
+      if (jumpTimer.current) {
+        clearTimeout(jumpTimer.current);
+        jumpTimer.current = 0;
+      }
+      return;
+    }
+    // 上下滑动时显示；滑动停止/导航完成后 1.2s 渐隐
+    setShowJump(true);
+    if (jumpTimer.current) clearTimeout(jumpTimer.current);
+    jumpTimer.current = setTimeout(() => {
+      jumpTimer.current = 0;
+      setShowJump(false);
+    }, 1200);
   };
 
   const jumpToUser = useCallback((dir) => {
@@ -1409,18 +1426,17 @@ export default function ChatClient({ card, initialSession }) {
 
           {/* 上一条/下一条我的消息：独立行，不覆盖消息；无背景、无白色卡片 */}
           <div
+            aria-hidden={!showJump}
             style={{
               flex: "none",
-              height: showJump ? 32 : 0,
-              overflow: "hidden",
+              height: 32,
               display: "flex",
               alignItems: "center",
               justifyContent: "flex-end",
-              padding: showJump ? "0 16px" : "0",
-              visibility: showJump ? "visible" : "hidden",
+              padding: "0 16px",
               opacity: showJump ? 1 : 0,
               pointerEvents: showJump ? "auto" : "none",
-              transition: "height 160ms ease, opacity 160ms ease, padding 160ms ease",
+              transition: "opacity 220ms ease",
             }}
           >
             <div style={{ display: "flex", gap: 12 }}>

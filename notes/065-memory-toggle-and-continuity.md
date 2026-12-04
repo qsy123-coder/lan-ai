@@ -158,7 +158,32 @@ cd /opt/lan && DZMM_PROXY= /opt/lan/venv/bin/python scripts/test_memory_multitur
 
 自检：`test_markup` 4 例；`unittest 112 tests OK`；`pnpm build` 通过。
 
-## 7. 回滚
+## 7. 出口健康检查（2026-12-04）
+
+症状：线上频繁 `上游连接失败（出口节点异常），请稍后再试。账号额度未受影响。`
+
+根因：`rotate_egress()` 只按 mihomo GLOBAL 列表切「下一个」，不检查节点是否
+真的能建 TLS，经常切到 `TW-N-住宅-4..10` / `KR-N-1` 这类 SSL 直接断连的死节点；
+切一次失败就 `emit end network`。
+
+本次实测：`自动选择 / 主代理 / KR-N-1 / US-N-1 / SG-N-1 / JP-N-1 / HK-N-1`
+健康检查全部失败，`DIRECT` 可用。
+
+修复：
+
+- 切完候选节点先打一发 `https://www.dzmm.ai/` 做健康检查（4s 超时），失败跳过；
+- 优先 `自动选择 / 主代理 / KR / US / SG / JP / HK`，坏节点冷却 10 分钟；
+- 全部失败走 `GLOBAL=DIRECT`；mihomo API 本身不可达时临时绕过代理直连；
+- 网络错误最多换 2 次出口，换不出来再等 1.5s 重试同号一次；
+- 已在 DIRECT 且直连健康时快速返回，不重复试坏节点。
+
+验证：
+
+- `rotate_egress` 实测返回 `DIRECT`，无死节点重试；
+- 单轮真实生成 PASS：`transport=0 switches=0`，71s / 1881 字；
+- `unittest 115 tests OK`（新增 `test_egress` 3 例）。
+
+## 8. 回滚
 
 ```bash
 cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py

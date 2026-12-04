@@ -829,7 +829,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
                       ensure_ascii=False).encode("utf-8", "replace")
 
     text_parts = []
-    mf = MetaStreamFilter()
+    mf = StreamTextFilter()
     suggest = []
     classification = None
     done = False
@@ -877,10 +877,11 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
                 # 不做 per-piece 清洗：emoji 的代理对可能被拆在两个 token 里，
                 # 单片 replace 会把合法对也打成 "?"。lone surrogate 由 _emit 用 ensure_ascii 转义兜底。
                 text_parts.append(piece)
-                # 流式阶段就把元信息块压住，避免「生成时看到 <nsfw_sugar>，complete 后才消失」。
+                # 流式阶段就压住元信息块与被拆开的 ** 加粗标记，
+                # 避免「生成时看到 <nsfw_sugar> / **，complete 后才消失」。
                 vis = mf.feed(piece)
                 if vis:
-                    emit("delta", {"text": _clean_markup(_sanitize_user_names(vis))})
+                    emit("delta", {"text": vis})
             if t in ("complete", "done", "finish") or obj.get("finishReason"):
                 if t == "complete":
                     d = obj.get("data") or {}
@@ -896,7 +897,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
     # 流结束：把压住的最后一段正文放出去（未闭合的元信息块在 flush 里丢弃）
     tail_vis = mf.flush()
     if tail_vis:
-        emit("delta", {"text": _clean_markup(_sanitize_user_names(tail_vis))})
+        emit("delta", {"text": tail_vis})
 
     text = _append_sug("".join(text_parts), suggest)
     text = _strip_system_reminder(text)
@@ -1556,6 +1557,7 @@ def _extract_labeled_sug(text):
             for part in (m.group(1) or "").split("|"):
                 p = PIPE_ITEM_LABEL_RE.sub("", part)
                 p = META_TAG_RE.sub("", p)
+                p = _clean_markup(p)
                 p = p.strip().strip("*_`").strip()
                 p = p.strip("-—*·• ").strip().strip("“”\"「」『』").strip()
                 if p and p not in items:
@@ -1608,6 +1610,36 @@ class MetaStreamFilter:
         out = META_PARTIAL_OPEN_RE.sub("", self.buf)
         self.buf = ""
         return out
+
+
+class StreamTextFilter:
+    """流式文本清洗：元信息块 + markdown 星号。
+
+    `_clean_markup` 是按整段文本设计的；逐 token 时 `**` 常被拆成两个 token
+    （每个只有单个 `*`），单片清洗会把它们当动作标记留下，于是生成时满屏 `**`。
+    这里把末尾连续的 `*` 先压住，凑够 2 个就整段丢弃（加粗标记），
+    只剩 1 个才在下一片/流结束时作为动作标记放行。
+    """
+
+    def __init__(self):
+        self.stars = ""
+        self.meta = MetaStreamFilter()
+
+    def feed(self, piece):
+        buf = self.stars + (piece or "")
+        self.stars = ""
+        i = len(buf)
+        while i > 0 and buf[i - 1] == "*":
+            i -= 1
+        self.stars = buf[i:]
+        vis = self.meta.feed(buf[:i])
+        return _clean_markup(_sanitize_user_names(vis)) if vis else ""
+
+    def flush(self):
+        star = "*" if len(self.stars) == 1 else ""
+        self.stars = ""
+        vis = self.meta.flush()
+        return star + (_clean_markup(_sanitize_user_names(vis)) if vis else "")
 
 
 # 建议回复（每轮末尾的三条快捷句）：
@@ -1703,6 +1735,7 @@ def _clean_markup(text):
 def _append_sug(text, items):
     """把 suggestedReplies.items 补成 <sug>a|b|c</sug>；正文已有 sug 块则不动。"""
     t = (text or "").rstrip()
+    items = [_clean_markup(str(x).strip()) for x in (items or []) if str(x).strip()]
     if not items:
         return t
     if SUG_BLOCK_RE.search(t):
@@ -1713,7 +1746,7 @@ def _append_sug(text, items):
 def _merge_sug(text, items, limit=6):
     """把额外建议合并进正文末尾已有的 <sug> 块；没有则新建（notes/063）。"""
     t = (text or "").rstrip()
-    items = [str(x).strip() for x in items if str(x).strip()]
+    items = [_clean_markup(str(x).strip()) for x in items if str(x).strip()]
     if not items:
         return t
     m = list(SUG_BLOCK_RE.finditer(t))
@@ -1768,7 +1801,8 @@ def suggest_followup(pool, st, name, text, stop_event=None, card_id=None):
         if not items:
             # 纯三行输出（没标签没编号）
             items = [ln.strip(" -—*·•") for ln in body.split("\n")]
-        items = [x for x in items if x and len(x) <= 40][:3]
+        items = [_clean_markup(x).strip() for x in items if x and len(x) <= 40]
+        items = [x for x in items if x][:3]
         if items:
             log("建议兜底 %s：%d 条" % (m, len(items)))
             return items
@@ -1825,6 +1859,7 @@ def suggest_own_api(text, card_id=None):
     items = []
     for line in content.split("\n"):
         v = re.sub(r"^\s*(?:\d+[.、)）]|[-*·•])\s*", "", line).strip().strip("「」『』“”\"'")
+        v = _clean_markup(v).strip()
         if 1 <= len(v) <= 80 and v not in items:
             items.append(v)
     return items[:3]

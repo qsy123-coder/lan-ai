@@ -229,6 +229,8 @@ function extractLabeledSug(src) {
         part = part
           .replace(PIPE_ITEM_LABEL_RE, "")
           .replace(META_TAG_RE_G, "")
+          .replace(/\*\*+/g, "")
+          .replace(/`+/g, "")
           .trim()
           .replace(/^[*_`\s]+|[*_`\s]+$/g, "")
           .replace(/^[-—*·•\s]+|[-—*·•\s]+$/g, "")
@@ -274,6 +276,8 @@ function splitSug(text) {
       const v = part
         .replace(SUG_STRAY_RE, "")
         .replace(LUG_STRAY_RE, "")
+        .replace(/\*\*+/g, "")
+        .replace(/`+/g, "")
         .trim()
         .replace(/^[“"「『]|[”"」』]$/g, "")
         .trim();

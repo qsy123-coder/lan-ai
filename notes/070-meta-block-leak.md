@@ -132,3 +132,38 @@ git revert <sha> --no-edit
 scp engine/server.py ubuntu@43.135.10.175:/opt/lan/engine/server.py
 ssh ubuntu@43.135.10.175 'sudo systemctl restart lan-engine'
 ```
+
+---
+
+# 070 §流式星号：生成时满屏 `**`
+
+## 现象（2026-12-04，会话 b42be9ca）
+
+生成过程中正文出现大量 `**`；complete 后存档里只剩一个 `***` 分隔符（引擎整段
+`_clean_markup` 已去掉），即**流式阶段**漏出来的。
+
+## 根因
+
+`_clean_markup` 按整段文本去掉 `**+`，但流式是逐 token：
+上游把 `**加粗**` 拆成 `*` `*` `加粗` `*` `*` 时，每个 delta 只有单个 `*`，
+单片清洗会把它当动作标记保留，前端就画出 `**`。与 `<nsfw_sugar>` 的
+「生成时可见、完成后消失」是同一类时序问题。
+
+## 修复
+
+- 新增 `StreamTextFilter`（组合 `MetaStreamFilter`）：
+  - 末尾连续的 `*` 先压住，凑够 2 个整段丢弃（加粗标记）；
+  - 只剩 1 个才在下一片/流结束时作为动作标记放行（保留 `*动作*`）；
+  - `generate()` 的 delta 统一走它，flush 同样经过清洗。
+- 建议项也清 markdown：`_extract_labeled_sug` / `_append_sug` / `_merge_sug` /
+  `suggest_followup` / `suggest_own_api` 一律 `_clean_markup`；前端建议胶囊同样去 `**`/反引号。
+
+## 边界
+
+- 单个 `*动作*` 仍保留（notes/065 §6 的剧本格式），只去成对的 `**`。
+
+## 自检
+
+- `python -m unittest discover -s engine/tests`：152 项全过（新增 `StreamMarkupTest` 6 项：
+  逐字符拆分的 `**`、单星保留、混合、`***` 分隔符、元信息块共存）。
+- 线上用临时会话抓 SSE，断言所有 `delta.text` 都不含 `**`。

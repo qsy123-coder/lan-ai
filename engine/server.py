@@ -1054,6 +1054,32 @@ def save_snapshot(card_id, session_id, messages):
     return p
 
 
+def sanitize_snapshot_messages(messages):
+    """快照（手机 localStorage 上传）回放前的清洗。
+
+    快照是浏览器原文，可能含旧版本落盘的 <nsfw_sugar>/<sup> 元信息块、
+    「建议一：…」行和引擎拼进 user 消息的记忆前缀（notes/070）。
+    """
+    out = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = m.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        if role == "user":
+            content = memlib.strip_engine_prefix(content)
+        else:
+            content = _strip_sug(content)
+        content = (content or "").strip()
+        if content:
+            c = dict(m)
+            c["content"] = content
+            out.append(c)
+    return out
+
+
 def snapshot_sessions(card_id=None):
     """列出浏览器上传过快照的会话（out/history/<card>/<sid>.json）。"""
     base = os.path.join(OUT_DIR, "history")
@@ -2942,6 +2968,7 @@ class Handler(BaseHTTPRequestHandler):
             # 浏览器上传过快照时优先用它：手机 localStorage 的完整消息比上游分块更全。
             snap = load_snapshot(card_id, session_id)
             if snap:
+                snap = sanitize_snapshot_messages(snap)
                 return self._json(200, {"messages": snap, "source": "snapshot",
                                         "count": len(snap)})
             st = load_state()
@@ -3204,6 +3231,7 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 chars += len(content)
                 msgs.append({"role": role, "content": content})
+            msgs = sanitize_snapshot_messages(msgs)
             save_snapshot(card_id, session_id, msgs)
             log("会话快照 %s/%s：%d 条" % (card_id, session_id[:8], len(msgs)))
             return self._json(200, {"ok": True, "count": len(msgs)})

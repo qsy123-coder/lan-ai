@@ -51,6 +51,13 @@
   `建议一：……` / `建议二：……` / `建议三：……` 三行，并声明旧格式作废。
   这样即使上游继续清洗标签，模型拿到的仍是完整指令。
 
+### 快照回放（`/site/history`）
+
+- `sanitize_snapshot_messages()`：读/写快照时先清洗——user 消息走
+  `memlib.strip_engine_prefix`，assistant 消息走扩展后的 `_strip_sug`；清洗后为空的
+  消息直接丢弃。GET 命中快照时也会清洗（旧快照不用重新上传）。实测该会话的 GET
+  快照里还留着「建议一」，修复后 `bad_msgs 0`。
+
 ### 前端 `site/components/ChatClient.jsx`
 
 - `stripMetaBlocks()`：与引擎同规则的元信息块剥离（含流式截断的半截标签）。

@@ -69,6 +69,19 @@ class MetaLeakTest(unittest.TestCase):
                "<nsfw_sugar>\n- x\n</nsfw_sugar>")
         self.assertEqual(s._strip_sug(raw), "正文。")
 
+    def test_snapshot_messages_sanitized(self):
+        msgs = [
+            {"role": "user", "content": "【长期设定·最高优先级】规则\n\n继续"},
+            {"role": "assistant",
+             "content": "<nsfw_sugar>\n- x\n</nsfw_sugar>\n正文。\n"
+                        "建议一：A\n建议二：B\n建议三：C"},
+            {"role": "assistant", "content": "<nsfw_sugar>\n- 只有元信息\n</nsfw_sugar>"},
+        ]
+        out = s.sanitize_snapshot_messages(msgs)
+        self.assertEqual([m["role"] for m in out], ["user", "assistant"])
+        self.assertEqual(out[0]["content"], "继续")
+        self.assertEqual(out[1]["content"], "正文。")
+
 
 class ArchiveCleanTest(unittest.TestCase):
     def test_drops_engine_continue_and_merges(self):

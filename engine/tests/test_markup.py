@@ -28,5 +28,40 @@ class MarkupCleanTest(unittest.TestCase):
         self.assertEqual(s._clean_markup(""), "")
 
 
+class StreamMarkupTest(unittest.TestCase):
+    """流式逐 token 时 ** 被拆开也不能漏出（notes/070 §流式）。"""
+
+    @staticmethod
+    def _run(pieces):
+        f = s.StreamTextFilter()
+        return "".join(f.feed(p) for p in pieces) + f.flush()
+
+    def test_bold_split_into_single_stars_removed(self):
+        out = self._run(["**", "加粗", "**", "文字"])
+        self.assertNotIn("*", out)
+        self.assertEqual(out, "加粗文字")
+
+    def test_bold_split_char_by_char_removed(self):
+        pieces = list("**重点**内容")
+        out = self._run(pieces)
+        self.assertNotIn("**", out)
+        self.assertEqual(out, "重点内容")
+
+    def test_single_action_star_kept(self):
+        out = self._run(list("*她笑了。*"))
+        self.assertEqual(out, "*她笑了。*")
+
+    def test_mixed_action_and_bold(self):
+        out = self._run(list("*动作*：**重点**"))
+        self.assertEqual(out, "*动作*：重点")
+
+    def test_triple_star_separator_removed(self):
+        self.assertEqual(self._run(list("***")), "")
+
+    def test_meta_block_still_filtered(self):
+        out = self._run(["正文<nsfw_sugar>", "- x", "</nsfw_sugar>尾"])
+        self.assertEqual(out, "正文尾")
+
+
 if __name__ == "__main__":
     unittest.main()

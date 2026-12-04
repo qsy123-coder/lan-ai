@@ -744,6 +744,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/meta-block-leak` | 正文泄漏 `<nsfw_sugar>` 元信息块与「建议一/二/三」行：引擎/前端同规则剥离 + 中段建议块抽取（兼容 `**建议一**:`）+ 快照回放清洗 + SUG_FORMAT_HINT 改无标签三行协议（notes/070） | 已上线 |
 | 2026-12-04 | `fix/meta-stream-filter` | 流式阶段压住元信息块：`MetaStreamFilter` 拦住未闭合 `<nsfw_sugar>` 等块，闭合后丢弃，块后正文继续 emit；前端兜住截断的 `<`（notes/070 §流式） | 已上线 |
 | 2026-12-04 | `fix/user-intent-multiround` | 多轮续写无视用户输入：`USER_INTENT_RULE` 只在带用户消息那轮生效 + 续写轮 `INTENT_ANCHOR` 带上用户要求（notes/070 §多轮） | 已上线 |
+| 2026-12-04 | `fix/stream-star-hold` | 流式满屏 `**`：`StreamTextFilter` 压住被拆开的加粗标记 + 轮间补 `\n\n` 分隔；建议项同步清 markdown（notes/070 §流式星号） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

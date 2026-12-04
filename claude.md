@@ -729,6 +729,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/multi-round` | Pulse 多轮续写：按 rounds 预留余额、轮间 1.2s、409 重试、complete 带 rounds/partial、前端「续写 1/2」（notes/065 §8） | 已上线 |
 | 2026-12-04 | `fix/multi-round-dup` | 多轮只对最后一轮做重复检查，避免两轮拼接被误判 dup 触发 reset 丢两轮（notes/065 §8） | 已上线 |
 | 2026-12-04 | `fix/multi-round-seam` | 多轮接缝去重：最长后缀==前缀匹配，剥掉新一轮开头重复的上一轮最后一句（notes/065 §8.1） | 已上线 |
+| 2026-12-04 | `fix/complete-early` | 正文写完先 complete 解锁输入框，建议兜底移到之后推 suggestion；修「光标停在末尾、输入框一直生成中」（notes/065 §9） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

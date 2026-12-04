@@ -226,7 +226,35 @@ Pulse 多轮会在第 2 轮开头原样复述第 1 轮最后一句。实测 `a7e
 
 自检：`test_seam` 4 例；`unittest 121 tests OK`。
 
-## 9. 回滚
+## 9. 正文写完但输入框一直「生成中」（2026-12-04）
+
+现象：主正文已经流式显示完，光标停在末尾，输入框仍 disabled 很久。
+
+根因：`run_site_chat` 的顺序是
+`主正文 → suggest_followup（建议兜底）→ suggest_own_api → get_me → complete`。
+实测 Pulse 128K 的建议兜底耗时 **27–82 秒**，complete 一直不发，前端
+`busy` 只能等流结束才清。
+
+修复：
+
+- 引擎先结算（`get_me`/站内扣费）并 **立即 emit complete**，只带主正文；
+- 建议生成移到 complete 之后，完成后 emit `suggestion`（带完整最终正文）；
+- `complete` 带 `suggestPending`，前端提示「建议生成中…」；
+- 前端 `complete` 立即 `busy=false`、解锁输入框并聚焦；
+  `suggestion` 按 assistant 消息 id 回填，并保存；
+- `finally` 只在 `abort.current === ctl` 时收尾，避免旧请求的建议收尾
+  停掉新请求的逐字动画/抢焦点；建议超时没回来时清掉「建议生成中…」。
+
+验证（真实 Pulse 2 轮，`ownSug=true`）：
+
+```
+COMPLETE   t=10.0s  len=1086  rounds=2  suggestPending=True
+SUGGESTION t=40.5s  len=1250
+```
+
+即输入框在 10s 就解锁，建议 30s 后补上；旧逻辑要等 40s 才 complete。
+
+## 10. 回滚
 
 ```bash
 cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py

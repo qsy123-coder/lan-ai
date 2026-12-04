@@ -707,7 +707,7 @@ def normalize_history(history):
 
 
 def build_body(chat_id, card_id, model, max_tokens, prompt, history=None, memory=None,
-               want_sug=None, recent_text=None, fresh_chat=False):
+               want_sug=None, recent_text=None, fresh_chat=False, user_intent=False):
     """head（卡片开场）→ 记忆块（锚点+摘要）→ 预算内 tail → 当前 user。
 
     裁剪与注入统一在这里做，前端不再自己 head/tail。
@@ -740,6 +740,10 @@ def build_body(chat_id, card_id, model, max_tokens, prompt, history=None, memory
     # 有历史才有「续写」可言；首轮只要格式，避免模型以为在接上一段。
     content += CONTINUATION_RULE if history else FORMAT_RULE
     content += LOGIC_RULE
+    # 用户本轮输入优先（notes/070 §多轮）：只在真正带用户消息的那一轮加，
+    # 续写轮（rounds 1+）由 generate_long 追加上一轮要求的锚点，不重复本规则。
+    if user_intent:
+        content += USER_INTENT_RULE % _intent_excerpt(prompt)
     # 把上一段用过的长句开头列出来，明确禁止复用（比直接重开会话温和）。
     penalty = memlib.repeat_penalty_text(history)
     if penalty:
@@ -813,7 +817,7 @@ def extract_text(obj):
 
 def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=None,
              memory=None, want_sug=True, stop_event=None, recent_text=None,
-             fresh_chat=False):
+             fresh_chat=False, user_intent=False):
     """流式生成。返回 {status: ok|exhausted|card_error|auth_error|error, ...}"""
     stop = stop_event if stop_event is not None else STOP
     url = BASE + "/api/chat"
@@ -821,7 +825,7 @@ def generate(cookie, chat_id, card_id, model, max_tokens, prompt, emit, history=
     h = headers_of(cookie, referer=BASE + "/chat?c=" + chat_id, request_id=rid)
     body = json.dumps(build_body(chat_id, card_id, model, max_tokens, prompt, history,
                                  memory, want_sug=want_sug, recent_text=recent_text,
-                                 fresh_chat=fresh_chat),
+                                 fresh_chat=fresh_chat, user_intent=user_intent),
                       ensure_ascii=False).encode("utf-8", "replace")
 
     text_parts = []
@@ -1643,6 +1647,27 @@ LOGIC_RULE = (
     "如果上一段角色有没说完的话或没回答的问题，本轮先把它接完，再处理用户的新问题；"
     "不要凭空补写上一段没有发生的床戏、场景或人物状态。"
 )
+
+
+def _intent_excerpt(prompt, limit=100):
+    """用户本轮输入的一小段原文，用来把「先回应用户」钉在当前消息末尾。"""
+    t = re.sub(r"\s+", " ", prompt or "").strip()
+    return t[:limit]
+
+
+# 多轮续写时，用户输入只在第 1 轮出现；后两轮全是「继续」，模型容易一路演下去
+# 把用户的话当没听见（notes/070 §多轮）。第 1 轮先回应用户，续写轮用锚点拉回要求。
+USER_INTENT_RULE = (
+    "\n\n【用户输入优先·本轮第一件事】用户本轮输入：「%s」。"
+    "角色必须先正面执行/回应这句话——动作要求就让它在本段真正发生，"
+    "指令就照做，问题就正面回答，情绪就回应情绪——然后再延续场景与氛围。"
+    "不要无视它去续写上一段或卡片开场的动作，不要把「陪我/累了」直接当成性邀请，"
+    "也不要只用心理描写、气氛或重复动作代替回应。"
+)
+INTENT_ANCHOR = (
+    "\n\n【续写锚点】本轮是同一条回复的续写，用户的要求仍是：「%s」。"
+    "只能沿着这个要求往下写，不要另起剧情、不要切换场景、不要重复已写过的动作。"
+)
 # 用户问事实（「只回答」「复述」）时，暂停剧情推进，先答问题。
 FACT_ANSWER_RE = re.compile(r"(只回答|暂停剧情|复述|只陈述)")
 FACT_ANSWER_RULE = (
@@ -1904,7 +1929,8 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
             this_prompt = prompt
             this_hist = hist
         else:
-            this_prompt = CONTINUE_PROMPT
+            # 续写轮也把用户本轮要求带上，避免 2 轮「继续」一路演到离题（notes/070 §多轮）。
+            this_prompt = CONTINUE_PROMPT + (INTENT_ANCHOR % _intent_excerpt(prompt))
             this_hist = hist + [
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": _clean_surrogates(_tail_prompt(_strip_sug(text), 6000))},
@@ -1915,7 +1941,8 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
             return generate(cookie, chat_id, card_id, model, max_tokens, this_prompt, emit,
                             history=this_hist, memory=memory, stop_event=stop_event,
                             recent_text=recent_text if i == 0 else None,
-                            fresh_chat=fresh_chat if i == 0 else False)
+                            fresh_chat=fresh_chat if i == 0 else False,
+                            user_intent=(i == 0))
 
         res = None
         for attempt in range(2):
@@ -1954,7 +1981,8 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                               this_prompt, emit, history=this_hist, memory=memory,
                               stop_event=stop_event,
                               recent_text=recent_text if i == 0 else None,
-                              fresh_chat=fresh_chat if i == 0 else False)
+                              fresh_chat=fresh_chat if i == 0 else False,
+                              user_intent=(i == 0))
             except Exception as e:
                 fb = {"status": "error", "error": repr(e)[:200]}
             if fb.get("status") == "ok":
@@ -2604,7 +2632,8 @@ def run_site_chat(payload, emit, stop_event=None):
                                emit, history=history,
                                memory=(mem if use_memory else None),
                                stop_event=stop_event,
-                               recent_text=recent_text, fresh_chat=fresh_chat)
+                               recent_text=recent_text, fresh_chat=fresh_chat,
+                               user_intent=True)
             else:
                 res = generate_long(pool[name]["cookie"], cid, card_id, model, max_tokens,
                                     prompt, emit, history=history,

@@ -91,3 +91,44 @@
 
 - 引擎/前端均为单文件改动：`git revert <sha>` 后重新构建部署。
 - 服务端部署前已备份到 `/opt/lan/backup-<时间戳>/`。
+
+---
+
+# 070 §多轮：续写 3 轮时用户输入被无视
+
+## 现象（2026-12-04，同一会话）
+
+- 用户「今天有点累，陪我待一会儿。」→ 7043 字，全是足部挑逗动作，没有回应“累/陪我”；
+- 用户「内射苏浅」→ 4732 字，只写“她察觉到了…腿没有动”，指令没有发生。
+- 与 notes/069 同一问题；`USER_INTENT_RULE` 于 15:43 被整体回退（f811233）。
+
+## 根因
+
+1. 只有「接续铁律」（禁止复述、从上一段往下写），没有「先回应用户本轮输入」；
+2. 多轮续写时第 1 轮带用户输入，第 2、3 轮全是 `CONTINUE_PROMPT`（“继续。从上一段
+   最后一个字往下写”），把“继续演上一段”推到最大，用户的话被彻底淹没。
+
+## 修复
+
+- `USER_INTENT_RULE` 恢复但**只作用于带用户消息的那一轮**（`build_body(user_intent=True)`）：
+  在消息末尾重复用户本轮输入（截断 100 字），要求先执行/回应（动作要求本段真正发生、
+  指令照做、问题正面答、情绪回应情绪），再延续场景。
+- 续写轮（`generate_long` i≥1）不重复该规则，改为在 `CONTINUE_PROMPT` 后追加
+  `INTENT_ANCHOR`：带上用户本轮要求，只许沿它推进，不许另起剧情/换场景。
+- `generate()`/`generate_long()` 加 `user_intent` 参数；单轮路径传 True，摘要/建议等
+  内部调用保持 False，不被规则污染。
+
+## 自检
+
+- `python -m unittest discover -s engine/tests`：146 项全过（新增 `test_user_intent.py` 5 项：
+  规则命中/续写轮不重复/锚点保留 CONTINUE 前缀/事实问答优先级最高）。
+- 线上验证方式：同会话发一句短输入（如「今天有点累」），看首段是否先回应；
+  再发一句动作指令（如「内射苏浅」），看该动作是否在本轮发生。
+
+## 回滚
+
+```bash
+git revert <sha> --no-edit
+scp engine/server.py ubuntu@43.135.10.175:/opt/lan/engine/server.py
+ssh ubuntu@43.135.10.175 'sudo systemctl restart lan-engine'
+```

@@ -1640,29 +1640,57 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                 {"role": "assistant", "content": _clean_surrogates(_tail_prompt(_strip_sug(text), 6000))},
             ]
         emit("round", {"index": i + 1, "rounds": rounds, "chars": len(text)})
-        try:
-            res = generate(cookie, chat_id, card_id, model, max_tokens, this_prompt, emit,
-                           history=this_hist, memory=memory, stop_event=stop_event,
-                           recent_text=recent_text if i == 0 else None,
-                           fresh_chat=fresh_chat if i == 0 else False)
-        except Exception as e:
-            log("round %d failed: %s" % (i + 1, repr(e)[:200]), "warn")
-            if text:
-                return {"status": "ok", "text": text, "done": True, "partial": True}
-            return {"status": "error", "error": repr(e)[:200]}
+
+        def _call():
+            return generate(cookie, chat_id, card_id, model, max_tokens, this_prompt, emit,
+                            history=this_hist, memory=memory, stop_event=stop_event,
+                            recent_text=recent_text if i == 0 else None,
+                            fresh_chat=fresh_chat if i == 0 else False)
+
+        res = None
+        for attempt in range(2):
+            try:
+                res = _call()
+            except Exception as e:
+                log("round %d 异常（第%d次）：%s"
+                    % (i + 1, attempt + 1, repr(e)[:200]), "warn")
+                res = {"status": "error", "error": repr(e)[:200]}
+            if res.get("status") == "ok":
+                break
+            err = str(res.get("error") or res.get("reason") or "")
+            # 409「该对话正在生成中」/ 网络抖动：隔 2s 重试一次；
+            # 余额不足不重试，直接带着已有正文返回。
+            transient = ("409" in err or "正在生成" in err
+                         or "SSL" in err or "timeout" in err.lower()
+                         or res.get("status") == "error")
+            if attempt == 0 and transient:
+                log("round %d 失败（%s），2s 后重试一次" % (i + 1, err[:120]), "warn")
+                time.sleep(2)
+                continue
+            break
+
         if res.get("status") == "ok":
             piece = _sanitize_user_names((res.get("text") or "").strip())
-            if piece:
-                if i > 0:
-                    text = (text.rstrip() + "\n\n" + piece).strip()
-                    emit("delta", {"text": "\n\n" + _clean_markup(_sanitize_user_names(piece))})
-                else:
-                    text = piece
+            if not piece:
+                log("round %d 返回空正文，停止续写" % (i + 1), "warn")
+                break
+            if i > 0:
+                text = (text.rstrip() + "\n\n" + piece).strip()
+                emit("delta", {"text": "\n\n" + _clean_markup(_sanitize_user_names(piece))})
+            else:
+                text = piece
+            if i + 1 < rounds:
+                time.sleep(1.2)   # 给上游一点时间收尾，避免下一轮 409
             continue
-        # 余额/会话问题：直接返回已有结果，让上层决定是否换号
+
+        # 余额/会话问题：带着已有正文返回，避免前端只看到半段
+        log("round %d 停止：status=%s error=%s"
+            % (i + 1, res.get("status"),
+               str(res.get("error") or res.get("reason") or "")[:160]), "warn")
         if text:
             return {"status": "ok", "text": text, "done": True,
-                    "partial": True, "stopped_by": res.get("status")}
+                    "partial": True, "stopped_by": res.get("status"),
+                    "stopped_reason": res.get("reason") or res.get("error")}
         return res
     return {"status": "ok", "text": text, "done": True, "rounds": rounds}
 
@@ -1978,6 +2006,11 @@ def run_site_chat(payload, emit, stop_event=None):
     free = is_free_model(model)
     ctx = model_ctx(model)
     max_tokens = clamp_tokens(payload.get("maxTokens"), ctx)
+    try:
+        rounds = int(payload.get("rounds") or 0)
+    except (TypeError, ValueError):
+        rounds = 0
+    rounds = min(max(rounds, 1), 8)
 
     # 上游 418 冷却期内直接拒绝，不再打上游（避免用户连点把封禁拉长）
     left = gate_cooldown_left()
@@ -2100,6 +2133,19 @@ def run_site_chat(payload, emit, stop_event=None):
             if unused:
                 cands = unused + [c for c in cands if c[1] in used]
             want_chat = None
+    # 多轮续写要预留每一轮的预扣：只用余额刚好够 1 轮的号，第二轮回
+    # upgrade_needed/credit，前端就只看到一轮、光标停在末尾。
+    if not free and rounds > 1:
+        need = MIN_PREPAY * rounds + 0.5
+        affordable = [c for c in cands if c[0] >= need]
+        if affordable:
+            cands = affordable
+            log("多轮续写 %d 轮：筛选余额 ≥ %.1f 的号 %d 个"
+                % (rounds, need, len(cands)))
+        else:
+            cands.sort(key=lambda c: -c[0])
+            log("多轮续写 %d 轮：没有余额 ≥ %.1f 的号，改用最高余额号"
+                % (rounds, need), "warn")
     if not cands:
         emit("end", {"reason": "no_credit", "message": "池子里没有可用额度"})
         return
@@ -2194,10 +2240,6 @@ def run_site_chat(payload, emit, stop_event=None):
             emit("switch", {"from": name, "reason": "card_blocked", "detail": chat_err})
             continue
 
-        try:
-            rounds = int(payload.get("rounds") or 0)
-        except (TypeError, ValueError):
-            rounds = 0
         # 会话级锁：同一条上游会话并发生成会被上游 409「该对话正在生成中」。
         # 锁粒度必须是 chatId，而不是「号×卡」：同号同卡的不同会话互不影响。
         # 当前会话的锁被占时不能换号（换号=新 chat=剧情断），只能让用户等。
@@ -2360,7 +2402,9 @@ def run_site_chat(payload, emit, stop_event=None):
             emit("complete", {"text": final_text, "account": name, "chatId": cid,
                               "cardId": card_id, "credit": a.get("credit"),
                               "userCredit": user_credit, "free": free,
-                              "model": model})
+                              "model": model, "rounds": rounds,
+                              "partial": bool(res.get("partial")),
+                              "stoppedBy": res.get("stopped_by")})
             # 用户已经拿到正文；摘要丢到后台，失败也不影响这次回复
             try:
                 if use_memory:

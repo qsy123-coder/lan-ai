@@ -925,6 +925,10 @@ export default function ChatClient({ card, initialSession }) {
           } else if (ev === "free_warn") {
             // 免费模型开始扣费：立刻挂出常驻告警，别让用户默默被扣
             setFreeAlert(d);
+          } else if (ev === "round") {
+            const idx = Number(d.index) || 0;
+            const total = Number(d.rounds) || 0;
+            if (total > 1) setNote(`续写 ${idx}/${total}…`);
           } else if (ev === "complete") {
             finished = true;
             stopReveal();
@@ -956,12 +960,16 @@ export default function ChatClient({ card, initialSession }) {
             setTimeout(() => { loadMemory(); }, 15000);
             const mine =
               d.userCredit != null ? ` · 我的积分 ${Number(d.userCredit).toFixed(2)}` : "";
+            const part =
+              d.partial && Number(d.rounds) > 1
+                ? ` · 续写未完成（${d.stoppedBy || "中断"}）`
+                : "";
             setNote(
               d.free
-                ? `完成 · 无限模型零扣费${mine}`
+                ? `完成 · 无限模型零扣费${mine}${part}`
                 : d.credit != null
-                  ? `完成 · ${d.account} · 余额 ${Number(d.credit).toFixed(2)}${mine}`
-                  : `完成${mine}`
+                  ? `完成 · ${d.account} · 余额 ${Number(d.credit).toFixed(2)}${mine}${part}`
+                  : `完成${mine}${part}`
             );
             loadPool();
           } else if (ev === "switch") {

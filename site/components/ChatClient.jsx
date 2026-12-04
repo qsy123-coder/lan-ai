@@ -189,6 +189,7 @@ function splitSug(text) {
     .replace(/`+/g, "")
     .replace(/\*\*+/g, "")
     .replace(/__/g, "")
+    .replace(/[ \t]{2,}/g, " ")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trimEnd();

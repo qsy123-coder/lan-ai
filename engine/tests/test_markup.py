@@ -21,6 +21,9 @@ class MarkupCleanTest(unittest.TestCase):
     def test_underscore_bold_removed(self):
         self.assertEqual(s._clean_markup("__重点__内容"), "重点内容")
 
+    def test_bold_space_collapsed(self):
+        self.assertEqual(s._clean_markup("**重点**  内容"), "重点 内容")
+
     def test_empty(self):
         self.assertEqual(s._clean_markup(""), "")
 

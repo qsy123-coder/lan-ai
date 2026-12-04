@@ -1365,6 +1365,8 @@ def _clean_markup(text):
         return t
     t = BACKTICK_RE.sub("", t)
     t = BOLD_MARK_RE.sub("", t)
+    # 去掉 ** 后常留下双空格；收敛成单空格
+    t = re.sub(r"[ \t]{2,}", " ", t)
     return t
 
 

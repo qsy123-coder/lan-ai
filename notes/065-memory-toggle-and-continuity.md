@@ -145,7 +145,20 @@ cd /opt/lan && DZMM_PROXY= /opt/lan/venv/bin/python scripts/test_memory_multitur
 - 记忆 ON：摘要含【当前场景】、锚点只留「一直叫我哥哥」这类干净规则；
 - 记忆 OFF：`enabled=false`、0 锚点、0 摘要，但同一上游会话内的称呼仍接得住。
 
-## 6. 回滚
+## 6. 正文 markdown 清理（2026-12-04）
+
+实测输出仍大量出现 `` `词` `` 和 `**加粗**`，前端按纯文本渲染会原样露出。
+新增 `_clean_markup()`（引擎）与 `splitSug` 内的同步清理：
+
+- 去掉所有反引号与成对 `**` / `__`；
+- 保留单个 `*动作*`（剧本格式）；
+- 去掉后残留的双空格收敛为单空格；
+- 流式 `delta`、`complete` 正文、旧存档渲染三层都清洗；
+- 提示词增加「不要使用反引号、不要用 ** 加粗或 markdown 标记」。
+
+自检：`test_markup` 4 例；`unittest 112 tests OK`；`pnpm build` 通过。
+
+## 7. 回滚
 
 ```bash
 cp /opt/lan/backup-memory-toggle-<ts>/server.py /opt/lan/engine/server.py

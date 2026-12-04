@@ -1970,6 +1970,10 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": _clean_surrogates(_tail_prompt(_strip_sug(text), 6000))},
             ]
+            # 流式也要补上轮间分隔：否则上一轮结尾的 `*` 与下一轮开头的 `*` 会拼成 `**`，
+            # 生成过程中看起来像 markdown 加粗（最终文本里是 "\n\n"，已正常）。
+            if text:
+                emit("delta", {"text": "\n\n"})
         emit("round", {"index": i + 1, "rounds": rounds, "chars": len(text)})
 
         def _call():

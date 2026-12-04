@@ -728,6 +728,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/egress-health` | 出口切换先健康检查：坏节点跳过 + 坏节点冷却 + 直连兜底 + 网络错误换 2 次/同号重试；修「上游连接失败（出口节点异常）」频繁出现（notes/065 §7） | 已上线 |
 | 2026-12-04 | `fix/multi-round` | Pulse 多轮续写：按 rounds 预留余额、轮间 1.2s、409 重试、complete 带 rounds/partial、前端「续写 1/2」（notes/065 §8） | 已上线 |
 | 2026-12-04 | `fix/multi-round-dup` | 多轮只对最后一轮做重复检查，避免两轮拼接被误判 dup 触发 reset 丢两轮（notes/065 §8） | 已上线 |
+| 2026-12-04 | `fix/multi-round-seam` | 多轮接缝去重：最长后缀==前缀匹配，剥掉新一轮开头重复的上一轮最后一句（notes/065 §8.1） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。

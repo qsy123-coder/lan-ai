@@ -1617,6 +1617,48 @@ def recent_turns_text(history, n=6, limit=600, tail_limit=900):
     return "\n".join(lines)
 
 
+SEAM_MIN_CHARS = 16
+_SEAM_SKIP = set(" \t\r\n`＊*「」“”\"'…—-_")
+
+
+def _norm_map(text):
+    """归一化并保留原字符下标，用于把归一化匹配映射回原文。"""
+    out, idx = [], []
+    for i, ch in enumerate(text or ""):
+        if ch in _SEAM_SKIP:
+            continue
+        out.append(ch.lower())
+        idx.append(i)
+    return "".join(out), idx
+
+
+def _strip_seam_repeat(prev_text, piece):
+    """多轮接缝去重：剥掉新一轮开头与「上一轮结尾」重复的最长后缀。
+
+    Pulse 续写常在第二轮开头原样复述上一轮最后一句话；这句话在上一轮里
+    可能不是独立一行（前面还有“她问了一句：”），所以按「上一轮的最长后缀
+    == 新一轮的最长前缀」匹配，而不是只比最后一行。
+    只剥 >=16 个归一化字符的完全匹配；剥完不足 20 字则不动。
+    """
+    p = (piece or "").strip()
+    prev = (prev_text or "").strip()
+    if not p or not prev:
+        return p
+    np, ip = _norm_map(p)
+    nv, _ = _norm_map(prev)
+    max_l = min(len(np), len(nv), 240)
+    for length in range(max_l, SEAM_MIN_CHARS - 1, -1):
+        if nv[-length:] != np[:length]:
+            continue
+        raw_end = ip[length - 1] + 1
+        rest = p[raw_end:].lstrip()
+        rest = re.sub(r"^[」”\"'。！？!?…—\-]+\s*", "", rest)
+        if len(_norm_map(rest)[0]) >= 20:
+            return rest
+        break
+    return p
+
+
 def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                   history=None, rounds=3, memory=None, stop_event=None, recent_text=None,
                   fresh_chat=False):
@@ -1675,6 +1717,12 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
             if not piece:
                 log("round %d 返回空正文，停止续写" % (i + 1), "warn")
                 break
+            if i > 0:
+                raw_len = len(piece)
+                piece = _strip_seam_repeat(text, piece)
+                if len(piece) < raw_len:
+                    log("接缝去重：第 %d 轮剥掉重复开头 %d 字"
+                        % (i + 1, raw_len - len(piece)))
             last_text = piece
             if i > 0:
                 text = (text.rstrip() + "\n\n" + piece).strip()

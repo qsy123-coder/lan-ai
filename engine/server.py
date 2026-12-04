@@ -1617,6 +1617,55 @@ def recent_turns_text(history, n=6, limit=600, tail_limit=900):
     return "\n".join(lines)
 
 
+SEAM_MIN_CHARS = 12
+_SEAM_SKIP = set(" \t\r\n`＊*「」“”\"'…—-_")
+
+
+def _norm_map(text):
+    """归一化并保留原字符下标，用于把归一化匹配映射回原文。"""
+    out, idx = [], []
+    for i, ch in enumerate(text or ""):
+        if ch in _SEAM_SKIP:
+            continue
+        out.append(ch.lower())
+        idx.append(i)
+    return "".join(out), idx
+
+
+def _strip_seam_repeat(prev_text, piece):
+    """多轮接缝去重：新一轮若以「上一轮最后一行/最后一句」开头，剥掉重复段。
+
+    Pulse 续写常在第二轮开头原样复述上一轮最后一句话（实测 a7e7dd17：
+    「今晚大家睡得早的话……你要不要来找我说说话？」重复了一次）。
+    这里只剥完全相同的开头；找不到就不动，避免误删正常承接。
+    """
+    p = (piece or "").strip()
+    prev = (prev_text or "").strip()
+    if not p or not prev:
+        return p
+    lines = [ln.strip() for ln in prev.splitlines() if ln.strip()]
+    if not lines:
+        return p
+    last_line = lines[-1]
+    candidates = [last_line]
+    last_sent = re.split(r"[。！？!?]+", last_line)[-1].strip()
+    if last_sent and last_sent != last_line:
+        candidates.append(last_sent)
+    for cand in candidates:
+        k = _norm_map(cand)[0]
+        if len(k) < SEAM_MIN_CHARS:
+            continue
+        np, idx = _norm_map(p)
+        if not np.startswith(k):
+            continue
+        raw_end = idx[len(k) - 1] + 1
+        rest = p[raw_end:].lstrip()
+        rest = re.sub(r"^[」”\"'。！？!?…—\-]+\s*", "", rest)
+        if len(_norm_map(rest)[0]) >= 20:
+            return rest
+    return p
+
+
 def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
                   history=None, rounds=3, memory=None, stop_event=None, recent_text=None,
                   fresh_chat=False):
@@ -1675,6 +1724,12 @@ def generate_long(cookie, chat_id, card_id, model, max_tokens, prompt, emit,
             if not piece:
                 log("round %d 返回空正文，停止续写" % (i + 1), "warn")
                 break
+            if i > 0:
+                raw_len = len(piece)
+                piece = _strip_seam_repeat(text, piece)
+                if len(piece) < raw_len:
+                    log("接缝去重：第 %d 轮剥掉重复开头 %d 字"
+                        % (i + 1, raw_len - len(piece)))
             last_text = piece
             if i > 0:
                 text = (text.rstrip() + "\n\n" + piece).strip()

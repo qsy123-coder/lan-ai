@@ -1362,6 +1362,68 @@ def is_network(err):
     return any(k in e for k in keys)
 
 
+def is_rate_limited(err):
+    """429 / rate limit：上游限流，跟账号余额无关。打一批号时最容易撞上。
+
+    旧逻辑把 "HTTP 429" 当「账号/卡片问题」直接标 exhausted；2026-12-05 一次
+    批量建会话被限流后，149 个 80+ 余额的农场号全被打脏，付费档全部报
+    「所有账号都没能完成这次生成」（notes/072）。
+    """
+    e = (err or "").lower()
+    return "429" in e or "rate limit" in e or "too many requests" in e
+
+
+def is_auth_dead(err):
+    """401 / 未登录 / UNAUTHORIZED：cookie 真失效，才允许判账号死亡。"""
+    e = (err or "").lower()
+    return "401" in e or "logged in" in e or "unauthorized" in e
+
+
+def should_mark_exhausted(res):
+    """只有上游明确说「余额不足」（upgrade_needed + upgradeReason=credit）
+    才允许把账号标成 exhausted。
+
+    upgrade_needed 不带 upgradeReason，或 trial/vip/其它档位限制，都只是
+    「这个号用不了这个档」，账号本身还活着。旧逻辑一律标 exhausted，
+    会把整池正常号打脏（notes/057 只修了 trial/vip，没覆盖 reason 缺失）。
+    """
+    if res.get("status") != "exhausted":
+        return False
+    return (res.get("reason") == "upgrade_needed"
+            and res.get("upgradeReason") == "credit")
+
+
+def recover_exhausted_accounts(pool, st, limit=12):
+    """付费候选为空时抽查被打脏的号：getMe 仍有余额就恢复。
+
+    状态文件里的 exhausted 不会自愈；429/风控/节点抖动留下的假耗尽必须能在
+    下一次请求里自动纠正，否则只能手工 /refresh。抽查有界（默认 12 个），
+    失败或余额不足的保持原状。返回恢复出来的 [(credit, name)]。
+    """
+    rows = []
+    for name in pool:
+        a = account_state(st, name)
+        if not a.get("disabled") and a.get("exhausted"):
+            rows.append((a.get("credit") or 0, name))
+    rows.sort(reverse=True)
+    fixed = []
+    for _credit, name in rows[:limit]:
+        ok, credit, _uid, err = get_me(pool[name]["cookie"])
+        a = account_state(st, name)
+        if ok:
+            a["credit"] = round(credit, 2)
+            a["last_error"] = ""
+            if credit >= MIN_PREPAY:
+                a["exhausted"] = False
+                fixed.append((a["credit"], name))
+                log("恢复误标账号 %s（余额 %.2f）" % (name, credit))
+        else:
+            a["last_error"] = err
+        save_state(st)
+        time.sleep(0.4)
+    return fixed
+
+
 def ensure_chat_for_card(st, pool, name, card_id, emit, session_id=None, fresh=False,
                          active_chat=None):
     """为「某个号 × 某张卡 [× 某个会话]」拿到一个 chatId。会话维度独立缓存。
@@ -2527,6 +2589,13 @@ def run_site_chat(payload, emit, stop_event=None):
             cands.sort(key=lambda c: -c[0])
             log("多轮续写 %d 轮：没有余额 ≥ %.1f 的号，改用最高余额 %s(%.1f)"
                 % (rounds, need, cands[0][1], cands[0][0]), "warn")
+    if not cands and not free:
+        # 历史 429/风控/节点抖动可能把整池标成 exhausted（notes/072）。
+        # 判定「池子没额度」之前先做一次有界抽查，余额还在的号自动恢复。
+        revived = recover_exhausted_accounts(pool, st)
+        if revived:
+            cands = sorted(revived, key=lambda c: c[0])
+            emit("note", {"message": "已自动恢复 %d 个被误标的账号" % len(revived)})
     if not cands:
         emit("end", {"reason": "no_credit", "message": "池子里没有可用额度"})
         return
@@ -2615,10 +2684,33 @@ def run_site_chat(payload, emit, stop_event=None):
                 emit("end", {"reason": "network",
                              "message": "上游连接失败（出口节点异常），请稍后再试。账号额度未受影响。"})
                 return
-            # 真正的账号/卡片问题才标记
-            a["exhausted"] = True
-            save_state(st)
-            emit("switch", {"from": name, "reason": "card_blocked", "detail": chat_err})
+            # 建会话失败且不是会话占用/闸门/连接层。429、5xx、卡片 403/404 都可能
+            # 只是临时问题，不能直接判账号死亡；旧逻辑一律 exhausted，一次限流就能
+            # 把整池高余额号打脏（notes/072）。
+            if is_rate_limited(chat_err):
+                emit("switch", {"from": name, "reason": "rate", "detail": chat_err})
+                time.sleep(0.8)
+                continue
+            if is_auth_dead(chat_err):
+                a["exhausted"] = True
+                a["last_error"] = "chat: %s" % (chat_err or "")[:120]
+                save_state(st)
+                emit("switch", {"from": name, "reason": "auth", "detail": chat_err})
+                continue
+            # 其它错误先验一次余额：号还活着就只换号，不打脏
+            okc, cbal, _uid, cerr = get_me(pool[name]["cookie"])
+            if okc:
+                a["credit"] = round(cbal, 2)
+                a["last_error"] = "chat: %s" % (chat_err or "")[:120]
+                if cbal < MIN_PREPAY:
+                    a["exhausted"] = True
+                save_state(st)
+            else:
+                a["last_error"] = cerr
+                if is_auth_dead(cerr):
+                    a["exhausted"] = True
+                save_state(st)
+            emit("switch", {"from": name, "reason": "chat_error", "detail": chat_err})
             continue
 
         # 会话级锁：同一条上游会话并发生成会被上游 409「该对话正在生成中」。
@@ -2827,18 +2919,21 @@ def run_site_chat(payload, emit, stop_event=None):
             if res.get("reason") == "internal":
                 emit("switch", {"from": name, "reason": "internal", "detail": "upstream internal"})
                 continue
-            # upgrade_needed 分两种：upgradeReason=credit 才是余额不足（标 exhausted）；
-            # trial/vip 只是这个号用不了这个档位，余额还在、换档位即可用，标 exhausted
-            # 会把高余额号打脏，导致误报「所有账号都没能完成」（notes/057）。
+            # 只有 upgrade_needed + upgradeReason=credit 才是真余额不足（notes/057）。
+            # trial/vip/限流/无 reason 的档位限制只换号，绝不打脏账号池（notes/072）。
             up = res.get("upgradeReason")
-            not_broke = res.get("reason") == "upgrade_needed" and up and up != "credit"
-            if not free and not not_broke:
+            mark = (not free) and should_mark_exhausted(res)
+            if mark:
                 # 免费模式不落 exhausted：零余额号本来就该继续可用，
                 # 标脏会把整池状态改成「见底」，污染付费链路（notes/056）。
                 a["exhausted"] = True
-                save_state(st)
+                a["last_error"] = "upgrade_needed/%s" % (up or "")
+            else:
+                a["last_error"] = "%s/%s" % (res.get("reason") or "exhausted",
+                                             up or "unknown")
+            save_state(st)
             emit("switch", {"from": name,
-                            "reason": "upgrade_needed" if not_broke else "credit",
+                            "reason": "credit" if mark else "upgrade_needed",
                             "detail": up or res.get("reason"),
                             "text": (res.get("text") or "")[:120]})
             continue
@@ -2867,6 +2962,11 @@ def run_site_chat(payload, emit, stop_event=None):
             emit("end", {"reason": "network",
                          "message": "上游连接失败（出口节点异常），请稍后再试。账号额度未受影响。"})
             return
+        if is_rate_limited(res.get("error")):
+            # 429 是上游限流：换号也没用，停一下再继续，别把后面每个号都打一遍
+            emit("switch", {"from": name, "reason": "rate", "detail": res.get("error")})
+            time.sleep(1.2)
+            continue
         emit("switch", {"from": name, "reason": res["status"], "detail": res.get("error")})
 
     if busy_hits >= len(cands):

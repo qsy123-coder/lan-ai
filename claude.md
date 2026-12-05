@@ -745,6 +745,7 @@ user content 的 `【长期设定…】/【称呼】/【格式要求】` 块与 
 | 2026-12-04 | `fix/meta-stream-filter` | 流式阶段压住元信息块：`MetaStreamFilter` 拦住未闭合 `<nsfw_sugar>` 等块，闭合后丢弃，块后正文继续 emit；前端兜住截断的 `<`（notes/070 §流式） | 已上线 |
 | 2026-12-04 | `fix/user-intent-multiround` | 多轮续写无视用户输入：`USER_INTENT_RULE` 只在带用户消息那轮生效 + 续写轮 `INTENT_ANCHOR` 带上用户要求（notes/070 §多轮） | 已上线 |
 | 2026-12-04 | `fix/stream-star-hold` | 流式满屏 `**`：`StreamTextFilter` 压住被拆开的加粗标记 + 轮间补 `\n\n` 分隔；建议项同步清 markdown（notes/070 §流式星号） | 已上线 |
+| 2026-12-05 | `fix/exhausted-false-positive` | 付费档「所有账号都没能完成」：429/无 reason 档位限制不再标 exhausted + 建会话失败先验余额 + 候选为空自动恢复误标号；/refresh 恢复 143 可用（notes/072） | 已上线 |
 
 > 规矩：分支从 `main` 切出；质量门禁通过后可自行 commit / push / 部署 / 合并（见上「Claude 执行规范」）。
 > 不可逆操作（删数据 / 改库 / `.env.production` / force-push）前先确认。
